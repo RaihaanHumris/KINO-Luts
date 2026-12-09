@@ -1,4 +1,3 @@
-import { extractSwatchesFromLut } from './cubeParser';
 import type { LutPreset, PresetCategory } from './types';
 
 const BUILTIN_LUT_SIZE = 33;
@@ -134,6 +133,25 @@ function splitTone(
   ];
 }
 
+function rgbToHex(r: number, g: number, b: number): string {
+  const toByte = (v: number) =>
+    Math.round(clamp01(v) * 255)
+      .toString(16)
+      .padStart(2, '0');
+  return `#${toByte(r)}${toByte(g)}${toByte(b)}`;
+}
+
+function extractSwatchesDirect(fn: ColorTransformFn): [string, string, string] {
+  const s = fn(0.14, 0.16, 0.19);
+  const m = fn(0.64, 0.56, 0.49);
+  const h = fn(0.86, 0.89, 0.91);
+  return [
+    rgbToHex(s[0], s[1], s[2]),
+    rgbToHex(m[0], m[1], m[2]),
+    rgbToHex(h[0], h[1], h[2]),
+  ];
+}
+
 function build3DLutTable(size: number, fn: ColorTransformFn): Float32Array {
   const data = new Float32Array(size * size * size * 3);
   const denom = size - 1;
@@ -165,6 +183,7 @@ interface BuiltinSpec {
 }
 
 const BUILTIN_SPECS: BuiltinSpec[] = [
+  // ======================== JAPANESE ========================
   {
     id: 'jp-classic',
     code: 'JP-CLASSIC',
@@ -172,30 +191,24 @@ const BUILTIN_SPECS: BuiltinSpec[] = [
     subtitle: 'Creamy highlights, muted greens, soft documentary contrast',
     category: 'JAPANESE',
     transform: (r, g, b) => {
-      // Fujifilm Classic Chrome inspired color science
       let [h, s, v] = rgbToHsv(r, g, b);
       const greenW = hueWeight(h, 118, 52);
       const skyBlueW = hueWeight(h, 212, 42);
       const skinW = hueWeight(h, 24, 28);
 
-      // Mute foliage greens and push gently toward olive/teal
       s *= 1 - 0.34 * greenW;
       h += 0.022 * greenW;
-      // Shift sky blues subtly toward classic cyan-slate
       h -= 0.018 * skyBlueW;
       s *= 1 - 0.14 * skyBlueW;
-      // Preserve gentle natural skin tones
       s *= 1 - 0.06 * skinW;
 
       let [cr, cg, cb] = hsvToRgb(h, clamp01(s), v);
       [cr, cg, cb] = adjustSaturation(cr, cg, cb, 0.88);
 
-      // Soft documentary S-curve + creamy highlight roll-off + slightly lifted matte shadows
       cr = liftBlacks(filmShoulder(sCurve(cr, 0.24), 0.72, 0.55), 0.022);
       cg = liftBlacks(filmShoulder(sCurve(cg, 0.24), 0.72, 0.55), 0.025);
       cb = liftBlacks(filmShoulder(sCurve(cb, 0.24), 0.72, 0.55), 0.028);
 
-      // Cool slate shadows, creamy warm-ivory highlights
       return splitTone(cr, cg, cb, [-0.015, 0.008, 0.024], [0.028, 0.018, -0.014], 0.85);
     },
   },
@@ -206,7 +219,6 @@ const BUILTIN_SPECS: BuiltinSpec[] = [
     subtitle: 'Bright pastel lift, clean cyan shadows, soft saturation',
     category: 'JAPANESE',
     transform: (r, g, b) => {
-      // Bright airy Japanese daylight film (Hideaki Hamada inspired)
       let cr = Math.pow(clamp01(r), 0.88);
       let cg = Math.pow(clamp01(g), 0.87);
       let cb = Math.pow(clamp01(b), 0.86);
@@ -214,22 +226,18 @@ const BUILTIN_SPECS: BuiltinSpec[] = [
       let [h, s, v] = rgbToHsv(cr, cg, cb);
       const greenW = hueWeight(h, 125, 50);
       const blueW = hueWeight(h, 210, 45);
-      // Push foliage slightly cooler-mint and lighten
       h += 0.03 * greenW;
       s *= 1 - 0.22 * greenW;
-      // Soft pastel sky cyan
       h -= 0.025 * blueW;
       s *= 1 - 0.1 * blueW;
 
       [cr, cg, cb] = hsvToRgb(h, clamp01(s), v);
       [cr, cg, cb] = adjustSaturation(cr, cg, cb, 0.86);
 
-      // Gentle low contrast + airy shadow lift
       cr = liftBlacks(sCurve(cr, -0.08), 0.032);
       cg = liftBlacks(sCurve(cg, -0.08), 0.042);
       cb = liftBlacks(sCurve(cb, -0.08), 0.052);
 
-      // Clean cyan shadows, delicate warm-white highlights
       return splitTone(cr, cg, cb, [-0.022, 0.024, 0.044], [0.022, 0.014, 0.006], 0.85);
     },
   },
@@ -240,7 +248,6 @@ const BUILTIN_SPECS: BuiltinSpec[] = [
     subtitle: 'Golden afternoon warmth, amber shadows, nostalgic film tone',
     category: 'JAPANESE',
     transform: (r, g, b) => {
-      // Warm street photography Japanese negative film
       let cr = Math.pow(clamp01(r), 0.94) * 1.04;
       let cg = Math.pow(clamp01(g), 0.97) * 1.01;
       let cb = Math.pow(clamp01(b), 1.06) * 0.94;
@@ -261,13 +268,103 @@ const BUILTIN_SPECS: BuiltinSpec[] = [
     },
   },
   {
+    id: 'fuji-pro400',
+    code: 'FUJI-PRO400',
+    name: 'Pro 400H',
+    subtitle: 'Airy wedding negative, dreamy mint-sage greens, soft neutral skin',
+    category: 'JAPANESE',
+    transform: (r, g, b) => {
+      // Fujicolor Pro 400H signature bright pastel overexposed look
+      let cr = Math.pow(clamp01(r), 0.85) * 1.01;
+      let cg = Math.pow(clamp01(g), 0.84) * 1.02;
+      let cb = Math.pow(clamp01(b), 0.85) * 1.02;
+
+      let [h, s, v] = rgbToHsv(clamp01(cr), clamp01(cg), clamp01(cb));
+      const greenW = hueWeight(h, 118, 48);
+      const yellowW = hueWeight(h, 55, 30);
+      const skinW = hueWeight(h, 22, 24);
+      // Signature pastel mint-cyan foliage
+      h += 0.042 * greenW;
+      s *= 1 - 0.24 * greenW;
+      // Clean creamy neutral yellows
+      s *= 1 - 0.2 * yellowW;
+      s *= 1 - 0.06 * skinW;
+
+      [cr, cg, cb] = hsvToRgb(h, clamp01(s), v);
+      [cr, cg, cb] = adjustSaturation(cr, cg, cb, 0.9);
+
+      cr = liftBlacks(filmShoulder(sCurve(cr, -0.04), 0.76, 0.5), 0.03);
+      cg = liftBlacks(filmShoulder(sCurve(cg, -0.04), 0.76, 0.5), 0.038);
+      cb = liftBlacks(filmShoulder(sCurve(cb, -0.04), 0.76, 0.5), 0.036);
+
+      return splitTone(cr, cg, cb, [-0.014, 0.028, 0.022], [0.018, 0.016, 0.012], 0.8);
+    },
+  },
+  {
+    id: 'eterna-cine',
+    code: 'ETERNA-CINE',
+    name: 'Eterna Cinema',
+    subtitle: 'Motion picture latitude, understated colors, velvety shadows',
+    category: 'JAPANESE',
+    transform: (r, g, b) => {
+      // Fujifilm ETERNA cinema print film emulation
+      let [h, s, v] = rgbToHsv(r, g, b);
+      const redW = hueWeight(h, 8, 30);
+      const greenW = hueWeight(h, 125, 45);
+      // Soft cinema desaturation with controlled reds & deep olive-teal greens
+      s *= 1 - 0.14 * redW;
+      h += 0.032 * greenW;
+      s *= 1 - 0.28 * greenW;
+
+      let [cr, cg, cb] = hsvToRgb(h, clamp01(s), v);
+      [cr, cg, cb] = adjustSaturation(cr, cg, cb, 0.76);
+
+      // Gentle low-contrast cinema curve with rolled-off highlights & open shadows
+      cr = liftBlacks(filmShoulder(sCurve(cr, -0.14), 0.66, 0.7), 0.042);
+      cg = liftBlacks(filmShoulder(sCurve(cg, -0.14), 0.66, 0.7), 0.048);
+      cb = liftBlacks(filmShoulder(sCurve(cb, -0.14), 0.66, 0.7), 0.046);
+
+      return splitTone(cr, cg, cb, [-0.018, 0.016, 0.02], [0.022, 0.014, -0.008], 0.8);
+    },
+  },
+  {
+    id: 'shibuya-rain',
+    code: 'SHIBUYA-RN',
+    name: 'Shibuya Rain',
+    subtitle: 'Moody blue-slate overcast, wet contrast, vivid red-amber pops',
+    category: 'JAPANESE',
+    transform: (r, g, b) => {
+      let [h, s, v] = rgbToHsv(r, g, b);
+      const redAmberW = hueWeight(h, 15, 36);
+      const greenW = hueWeight(h, 115, 45);
+      const blueW = hueWeight(h, 215, 45);
+
+      s *= 1 + 0.18 * redAmberW;
+      s *= 1 - 0.35 * greenW;
+      h += 0.02 * greenW;
+      s *= 1 + 0.08 * blueW;
+
+      let [cr, cg, cb] = hsvToRgb(h, clamp01(s), v);
+      cr = filmShoulder(sCurve(cr, 0.32), 0.76, 0.45);
+      cg = filmShoulder(sCurve(cg, 0.3), 0.76, 0.45);
+      cb = filmShoulder(sCurve(cb, 0.28), 0.76, 0.45);
+
+      cr = liftBlacks(cr, 0.016);
+      cg = liftBlacks(cg, 0.024);
+      cb = liftBlacks(cb, 0.036);
+
+      return splitTone(cr, cg, cb, [-0.026, 0.008, 0.044], [0.012, 0.014, 0.024], 0.9);
+    },
+  },
+
+  // ======================== 90S FILM ========================
+  {
     id: '90s-gold',
     code: '90S-GOLD',
     name: 'Kodak Gold 90s',
     subtitle: 'Warm yellow-red midtones, lifted matte blacks, sunny nostalgia',
     category: '90S FILM',
     transform: (r, g, b) => {
-      // Kodak Gold 200 color negative emulation
       let cr = Math.pow(clamp01(r), 0.92) * 1.06;
       let cg = Math.pow(clamp01(g), 0.95) * 1.01;
       let cb = Math.pow(clamp01(b), 1.1) * 0.91;
@@ -280,12 +377,104 @@ const BUILTIN_SPECS: BuiltinSpec[] = [
 
       [cr, cg, cb] = hsvToRgb(h, clamp01(s), v);
 
-      // Signature lifted warm-gray blacks and golden midtone curve
       cr = liftBlacks(filmShoulder(sCurve(cr, 0.18), 0.7, 0.6), 0.048);
       cg = liftBlacks(filmShoulder(sCurve(cg, 0.18), 0.7, 0.6), 0.042);
       cb = liftBlacks(filmShoulder(sCurve(cb, 0.18), 0.7, 0.6), 0.034);
 
       return splitTone(cr, cg, cb, [0.022, 0.014, -0.01], [0.055, 0.034, -0.032], 0.9);
+    },
+  },
+  {
+    id: 'portra-400',
+    code: 'PORTRA-400',
+    name: 'Portra 400',
+    subtitle: 'Editorial portrait gold standard, luminous skin, creamy warmth',
+    category: '90S FILM',
+    transform: (r, g, b) => {
+      // Kodak Portra 400 overexposed editorial negative look
+      let cr = Math.pow(clamp01(r), 0.9) * 1.03;
+      let cg = Math.pow(clamp01(g), 0.91) * 1.01;
+      let cb = Math.pow(clamp01(b), 0.95) * 0.97;
+
+      let [h, s, v] = rgbToHsv(clamp01(cr), clamp01(cg), clamp01(cb));
+      const skinW = hueWeight(h, 22, 26);
+      const greenW = hueWeight(h, 118, 45);
+      const blueW = hueWeight(h, 215, 40);
+
+      // Luminous warm-peach skin with clean separation
+      h -= 0.008 * skinW;
+      s *= 1 - 0.04 * skinW;
+      // Soft natural olive-warm greens
+      h -= 0.016 * greenW;
+      s *= 1 - 0.22 * greenW;
+      // Gentle pastel sky
+      s *= 1 - 0.12 * blueW;
+
+      [cr, cg, cb] = hsvToRgb(h, clamp01(s), v);
+      [cr, cg, cb] = adjustSaturation(cr, cg, cb, 0.94);
+
+      cr = liftBlacks(filmShoulder(sCurve(cr, 0.08), 0.72, 0.6), 0.028);
+      cg = liftBlacks(filmShoulder(sCurve(cg, 0.08), 0.72, 0.6), 0.026);
+      cb = liftBlacks(filmShoulder(sCurve(cb, 0.08), 0.72, 0.6), 0.024);
+
+      return splitTone(cr, cg, cb, [0.014, 0.012, 0.008], [0.034, 0.02, -0.012], 0.85);
+    },
+  },
+  {
+    id: 'cinestill-800',
+    code: 'CINE-800T',
+    name: 'CineStill 800T',
+    subtitle: 'Tungsten cinema film, cool cyan shadows, glowing warm highlights',
+    category: '90S FILM',
+    transform: (r, g, b) => {
+      // Tungsten-balanced 35mm cinema stock (Kodak Vision3 500T / CineStill 800T)
+      let cr = Math.pow(clamp01(r), 0.99) * 0.98;
+      let cg = Math.pow(clamp01(g), 0.96) * 1.01;
+      let cb = Math.pow(clamp01(b), 0.9) * 1.06;
+
+      let [h, s, v] = rgbToHsv(clamp01(cr), clamp01(cg), clamp01(cb));
+      const warmLightW = hueWeight(h, 24, 34);
+      const cyanW = hueWeight(h, 195, 50);
+
+      // Subtle halation pop on warm reds/oranges & crisp tungsten cyan blues
+      s *= 1 + 0.18 * warmLightW;
+      h -= 0.015 * warmLightW;
+      s *= 1 + 0.1 * cyanW;
+
+      [cr, cg, cb] = hsvToRgb(h, clamp01(s), v);
+
+      cr = liftBlacks(filmShoulder(sCurve(cr, 0.3), 0.74, 0.5), 0.016);
+      cg = liftBlacks(filmShoulder(sCurve(cg, 0.28), 0.74, 0.5), 0.028);
+      cb = liftBlacks(filmShoulder(sCurve(cb, 0.28), 0.74, 0.5), 0.038);
+
+      return splitTone(cr, cg, cb, [-0.034, 0.022, 0.052], [0.052, 0.012, -0.022], 0.95);
+    },
+  },
+  {
+    id: 'agfa-vista',
+    code: 'AGFA-200',
+    name: 'Agfa Vista 200',
+    subtitle: 'Punchy European 90s street film, vibrant reds, rich dark shadows',
+    category: '90S FILM',
+    transform: (r, g, b) => {
+      let [h, s, v] = rgbToHsv(r, g, b);
+      const redW = hueWeight(h, 4, 32);
+      const yellowW = hueWeight(h, 46, 30);
+      const greenW = hueWeight(h, 124, 42);
+
+      // Signature Agfa punchy ruby reds & golden yellows
+      s *= 1 + 0.22 * redW;
+      s *= 1 + 0.12 * yellowW;
+      h += 0.018 * greenW;
+      s *= 1 - 0.1 * greenW;
+
+      let [cr, cg, cb] = hsvToRgb(h, clamp01(s), v);
+
+      cr = liftBlacks(filmShoulder(sCurve(cr, 0.34), 0.76, 0.45), 0.022);
+      cg = liftBlacks(filmShoulder(sCurve(cg, 0.34), 0.76, 0.45), 0.018);
+      cb = liftBlacks(filmShoulder(sCurve(cb, 0.34), 0.76, 0.45), 0.02);
+
+      return splitTone(cr, cg, cb, [0.016, -0.004, 0.018], [0.038, 0.018, -0.018], 0.85);
     },
   },
   {
@@ -295,21 +484,20 @@ const BUILTIN_SPECS: BuiltinSpec[] = [
     subtitle: 'Faded green shadows, retro flash contrast, lo-fi analog tint',
     category: '90S FILM',
     transform: (r, g, b) => {
-      // Fujifilm QuickSnap / 90s disposable point-and-shoot look
       let cr = sCurve(r, 0.28);
       let cg = sCurve(g, 0.24);
       let cb = sCurve(b, 0.3);
 
-      // Lifted greenish-cyan shadow floor
       cr = liftBlacks(cr, 0.042);
       cg = liftBlacks(cg, 0.068);
       cb = liftBlacks(cb, 0.056);
 
-      // Slight magenta/warm cast in upper midtones & highlights
       [cr, cg, cb] = splitTone(cr, cg, cb, [-0.018, 0.042, 0.018], [0.034, 0.008, 0.018], 0.9);
       return adjustSaturation(cr, cg, cb, 0.92);
     },
   },
+
+  // ======================== KOREAN ========================
   {
     id: 'seoul-clean',
     code: 'SEOUL-CLEAN',
@@ -317,7 +505,6 @@ const BUILTIN_SPECS: BuiltinSpec[] = [
     subtitle: 'Bright airy exposure, clean rosy-neutral skin, soft highlights',
     category: 'KOREAN',
     transform: (r, g, b) => {
-      // Korean studio / café clean portrait look
       let cr = Math.pow(clamp01(r), 0.86) * 1.03;
       let cg = Math.pow(clamp01(g), 0.88) * 1.0;
       let cb = Math.pow(clamp01(b), 0.87) * 1.01;
@@ -325,7 +512,6 @@ const BUILTIN_SPECS: BuiltinSpec[] = [
       let [h, s, v] = rgbToHsv(clamp01(cr), clamp01(cg), clamp01(cb));
       const orangeYellowW = hueWeight(h, 38, 30);
       const skinW = hueWeight(h, 18, 22);
-      // Remove yellow muddiness from skin tones, keeping clean rosy peach
       h -= 0.016 * orangeYellowW;
       s *= 1 - 0.16 * orangeYellowW;
       s *= 1 - 0.08 * skinW;
@@ -333,7 +519,6 @@ const BUILTIN_SPECS: BuiltinSpec[] = [
       [cr, cg, cb] = hsvToRgb(h, clamp01(s), v);
       [cr, cg, cb] = adjustSaturation(cr, cg, cb, 0.9);
 
-      // Clean open shadows, bright airy highlights
       cr = liftBlacks(filmShoulder(sCurve(cr, -0.05), 0.78, 0.4), 0.024);
       cg = liftBlacks(filmShoulder(sCurve(cg, -0.05), 0.78, 0.4), 0.022);
       cb = liftBlacks(filmShoulder(sCurve(cb, -0.05), 0.78, 0.4), 0.026);
@@ -348,7 +533,6 @@ const BUILTIN_SPECS: BuiltinSpec[] = [
     subtitle: 'Crisp pure whites, gentle pastel blues, clear fresh tone',
     category: 'KOREAN',
     transform: (r, g, b) => {
-      // Clean Korean daylight editorial (crisp whites, clear pastel sky)
       let cr = Math.pow(clamp01(r), 0.92);
       let cg = Math.pow(clamp01(g), 0.91);
       let cb = Math.pow(clamp01(b), 0.89);
@@ -356,7 +540,6 @@ const BUILTIN_SPECS: BuiltinSpec[] = [
       let [h, s, v] = rgbToHsv(cr, cg, cb);
       const blueW = hueWeight(h, 212, 42);
       const yellowW = hueWeight(h, 52, 32);
-      // Clear fresh sky blue, neutralize dingy yellows
       s *= 1 + 0.12 * blueW;
       h -= 0.01 * blueW;
       s *= 1 - 0.2 * yellowW;
@@ -372,13 +555,74 @@ const BUILTIN_SPECS: BuiltinSpec[] = [
     },
   },
   {
+    id: 'jeju-spring',
+    code: 'JEJU-SPRING',
+    name: 'Jeju Breeze',
+    subtitle: 'Sunlit coastal spring, creamy peach-blossom glow, fresh emerald',
+    category: 'KOREAN',
+    transform: (r, g, b) => {
+      let cr = Math.pow(clamp01(r), 0.88) * 1.03;
+      let cg = Math.pow(clamp01(g), 0.89) * 1.01;
+      let cb = Math.pow(clamp01(b), 0.9) * 0.99;
+
+      let [h, s, v] = rgbToHsv(clamp01(cr), clamp01(cg), clamp01(cb));
+      const greenW = hueWeight(h, 130, 44);
+      const pinkPeachW = hueWeight(h, 12, 30);
+      const skyW = hueWeight(h, 204, 38);
+
+      // Fresh bright coastal greenery & sunlit blossom warmth
+      h += 0.018 * greenW;
+      s *= 1 + 0.06 * greenW;
+      s *= 1 + 0.08 * pinkPeachW;
+      h -= 0.015 * skyW;
+
+      [cr, cg, cb] = hsvToRgb(h, clamp01(s), v);
+      [cr, cg, cb] = adjustSaturation(cr, cg, cb, 0.96);
+
+      cr = liftBlacks(filmShoulder(sCurve(cr, 0.06), 0.76, 0.45), 0.022);
+      cg = liftBlacks(filmShoulder(sCurve(cg, 0.06), 0.76, 0.45), 0.024);
+      cb = liftBlacks(filmShoulder(sCurve(cb, 0.06), 0.76, 0.45), 0.024);
+
+      return splitTone(cr, cg, cb, [-0.008, 0.014, 0.024], [0.036, 0.02, 0.006], 0.8);
+    },
+  },
+  {
+    id: 'cafe-latte',
+    code: 'CAFE-LATTE',
+    name: 'Seongsu Café',
+    subtitle: 'Minimalist warm beige highlights, soft espresso matte shadows',
+    category: 'KOREAN',
+    transform: (r, g, b) => {
+      let cr = Math.pow(clamp01(r), 0.94) * 1.02;
+      let cg = Math.pow(clamp01(g), 0.96) * 1.0;
+      let cb = Math.pow(clamp01(b), 1.02) * 0.94;
+
+      let [h, s, v] = rgbToHsv(clamp01(cr), clamp01(cg), clamp01(cb));
+      const blueW = hueWeight(h, 215, 50);
+      const greenW = hueWeight(h, 120, 45);
+      // Mute cool blues & greens for cohesive editorial café minimalism
+      s *= 1 - 0.34 * blueW;
+      s *= 1 - 0.28 * greenW;
+
+      [cr, cg, cb] = hsvToRgb(h, clamp01(s), v);
+      [cr, cg, cb] = adjustSaturation(cr, cg, cb, 0.8);
+
+      cr = liftBlacks(filmShoulder(sCurve(cr, 0.06), 0.74, 0.55), 0.044);
+      cg = liftBlacks(filmShoulder(sCurve(cg, 0.06), 0.74, 0.55), 0.036);
+      cb = liftBlacks(filmShoulder(sCurve(cb, 0.06), 0.74, 0.55), 0.028);
+
+      return splitTone(cr, cg, cb, [0.026, 0.014, -0.006], [0.034, 0.024, 0.004], 0.85);
+    },
+  },
+
+  // ======================== NIGHT ========================
+  {
     id: 'tokyo-night',
     code: 'TOKYO-NIGHT',
     name: 'Tokyo Night',
     subtitle: 'Deep teal shadows, warm amber highlights, cinematic contrast',
     category: 'NIGHT',
     transform: (r, g, b) => {
-      // Cinematic Cinestill 800T / Teal & Orange night look
       let [h, s, v] = rgbToHsv(r, g, b);
       const cyanBlueW = hueWeight(h, 200, 55);
       const warmW = hueWeight(h, 28, 38);
@@ -389,7 +633,6 @@ const BUILTIN_SPECS: BuiltinSpec[] = [
 
       let [cr, cg, cb] = hsvToRgb(h, clamp01(s), v);
 
-      // Punchy cinematic S-curve with deep controlled shadows
       cr = filmShoulder(sCurve(cr, 0.36), 0.74, 0.55);
       cg = filmShoulder(sCurve(cg, 0.34), 0.74, 0.55);
       cb = filmShoulder(sCurve(cb, 0.32), 0.74, 0.55);
@@ -398,8 +641,54 @@ const BUILTIN_SPECS: BuiltinSpec[] = [
       cg = liftBlacks(cg, 0.026);
       cb = liftBlacks(cb, 0.034);
 
-      // Deep teal shadows + glowing warm tungsten highlights
       return splitTone(cr, cg, cb, [-0.042, 0.028, 0.056], [0.068, 0.024, -0.042], 1.0);
+    },
+  },
+  {
+    id: 'wong-kar',
+    code: 'HK-1994',
+    name: 'HK 1994 Cinema',
+    subtitle: 'Sultry emerald-jade shadows, rich amber midtones, film noir mood',
+    category: 'NIGHT',
+    transform: (r, g, b) => {
+      // Wong Kar-wai / Chungking Express inspired green-gold night cinema
+      let [h, s, v] = rgbToHsv(r, g, b);
+      const redOrangeW = hueWeight(h, 22, 38);
+      const blueW = hueWeight(h, 215, 50);
+
+      // Push blues toward deep jade-emerald & enrich warm reds/ambers
+      h -= 0.08 * blueW;
+      s *= 1 + 0.16 * redOrangeW;
+
+      let [cr, cg, cb] = hsvToRgb(h, clamp01(s), v);
+      cr = filmShoulder(sCurve(cr, 0.38), 0.72, 0.5);
+      cg = filmShoulder(sCurve(cg, 0.34), 0.72, 0.5);
+      cb = filmShoulder(sCurve(cb, 0.4), 0.72, 0.5);
+
+      cr = liftBlacks(cr, 0.014);
+      cg = liftBlacks(cg, 0.042);
+      cb = liftBlacks(cb, 0.026);
+
+      return splitTone(cr, cg, cb, [-0.036, 0.048, 0.018], [0.062, 0.034, -0.044], 1.0);
+    },
+  },
+  {
+    id: 'midnight-blue',
+    code: 'COBALT-DUSK',
+    name: 'Cobalt Dusk',
+    subtitle: 'Blue-hour nocturnal editorial, deep indigo shadows, silver highlights',
+    category: 'NIGHT',
+    transform: (r, g, b) => {
+      let cr = Math.pow(clamp01(r), 1.06) * 0.93;
+      let cg = Math.pow(clamp01(g), 1.02) * 0.97;
+      let cb = Math.pow(clamp01(b), 0.9) * 1.08;
+
+      [cr, cg, cb] = adjustSaturation(clamp01(cr), clamp01(cg), clamp01(cb), 0.88);
+      cr = liftBlacks(filmShoulder(sCurve(cr, 0.32), 0.76, 0.5), 0.014);
+      cg = liftBlacks(filmShoulder(sCurve(cg, 0.32), 0.76, 0.5), 0.02);
+      cb = liftBlacks(filmShoulder(sCurve(cb, 0.28), 0.76, 0.5), 0.044);
+
+      return splitTone(cr, cg, cb, [-0.024, -0.004, 0.062], [0.006, 0.012, 0.024], 0.95);
     },
   },
   {
@@ -409,19 +698,65 @@ const BUILTIN_SPECS: BuiltinSpec[] = [
     subtitle: 'Cool CCD white balance, punchy contrast, crisp 2000s digital',
     category: 'NIGHT',
     transform: (r, g, b) => {
-      // Early 2000s Sony Cyber-shot / Canon IXUS CCD sensor look
       let cr = Math.pow(clamp01(r), 1.03) * 0.96;
       let cg = Math.pow(clamp01(g), 0.99) * 1.0;
       let cb = Math.pow(clamp01(b), 0.92) * 1.07;
 
-      // Punchy compact-camera contrast
       cr = sCurve(cr, 0.42);
       cg = sCurve(cg, 0.4);
       cb = sCurve(cb, 0.38);
 
-      // Subtle cool violet-cyan digital shadow and crisp highlight edge
       [cr, cg, cb] = splitTone(cr, cg, cb, [-0.018, 0.008, 0.046], [-0.012, 0.006, 0.026], 0.9);
       return adjustSaturation(cr, cg, cb, 1.08);
+    },
+  },
+
+  // ======================== MONO (B&W) ========================
+  {
+    id: 'acros-100',
+    code: 'ACROS-100',
+    name: 'Acros 100',
+    subtitle: 'Fine-art B&W, dramatic skies, velvety deep blacks, luminous skin',
+    category: 'MONO',
+    transform: (r, g, b) => {
+      // Orange/yellow filter channel weighting for luminous skin & darker skies
+      const mono = clamp01(0.42 * r + 0.46 * g + 0.12 * b);
+      const curved = liftBlacks(filmShoulder(sCurve(mono, 0.36), 0.78, 0.45), 0.012);
+      // Subtle cool-silver archival darkroom tone
+      return [
+        clamp01(curved * 0.99),
+        clamp01(curved),
+        clamp01(curved * 1.015),
+      ];
+    },
+  },
+  {
+    id: 'ilford-hp5',
+    code: 'ILFORD-HP5',
+    name: 'Ilford HP5',
+    subtitle: 'Classic 400-speed matte street monochrome, lifted silver shadows',
+    category: 'MONO',
+    transform: (r, g, b) => {
+      const mono = clamp01(0.3 * r + 0.56 * g + 0.14 * b);
+      const curved = liftBlacks(filmShoulder(sCurve(mono, 0.16), 0.72, 0.55), 0.052);
+      // Subtle warm silver-gelatin print patina
+      return [
+        clamp01(curved * 1.015),
+        clamp01(curved * 1.005),
+        clamp01(curved * 0.98),
+      ];
+    },
+  },
+  {
+    id: 'leica-mono',
+    code: 'LEICA-MONO',
+    name: 'Leica Monochrom',
+    subtitle: 'High-contrast architectural B&W, obsidian shadows, crisp highlights',
+    category: 'MONO',
+    transform: (r, g, b) => {
+      const mono = clamp01(0.36 * r + 0.52 * g + 0.12 * b);
+      const curved = sCurve(sCurve(mono, 0.48), 0.2);
+      return [curved, curved, curved];
     },
   },
 ];
@@ -429,8 +764,8 @@ const BUILTIN_SPECS: BuiltinSpec[] = [
 let cachedBuiltinPresets: LutPreset[] | null = null;
 
 /**
- * Generates and caches all built-in procedural 3D LUT presets (33x33x33 tables).
- * Runs 100% offline in milliseconds on the client.
+ * Returns all 22 built-in film-grade 3D LUT presets (33x33x33 tables).
+ * Each LUT table is lazily computed and cached on first selection so initial startup stays instant.
  */
 export function getBuiltinLutPresets(): LutPreset[] {
   if (cachedBuiltinPresets) {
@@ -438,19 +773,27 @@ export function getBuiltinLutPresets(): LutPreset[] {
   }
 
   cachedBuiltinPresets = BUILTIN_SPECS.map((spec) => {
-    const data = build3DLutTable(BUILTIN_LUT_SIZE, spec.transform);
-    const swatches = extractSwatchesFromLut(BUILTIN_LUT_SIZE, data);
-    return {
+    const swatches = extractSwatchesDirect(spec.transform);
+    let bakedTable: Float32Array | null = null;
+
+    const preset: LutPreset = {
       id: spec.id,
       code: spec.code,
       name: spec.name,
       subtitle: spec.subtitle,
       category: spec.category,
       size: BUILTIN_LUT_SIZE,
-      data,
+      get data(): Float32Array {
+        if (!bakedTable) {
+          bakedTable = build3DLutTable(BUILTIN_LUT_SIZE, spec.transform);
+        }
+        return bakedTable;
+      },
       swatches,
       isCustom: false,
     };
+
+    return preset;
   });
 
   return cachedBuiltinPresets;

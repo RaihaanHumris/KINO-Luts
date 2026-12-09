@@ -2,7 +2,7 @@ export type AspectRatio = '4:3' | '9:16' | '16:9' | '1:1';
 
 export type GrainLevel = 'OFF' | 'LOW' | 'HIGH';
 
-export type LutCategory = 'ALL' | 'JAPANESE' | '90S FILM' | 'KOREAN' | 'NIGHT' | 'CUSTOM';
+export type LutCategory = 'ALL' | 'JAPANESE' | '90S FILM' | 'KOREAN' | 'NIGHT' | 'MONO' | 'CUSTOM';
 
 export type PresetCategory = Exclude<LutCategory, 'ALL'>;
 
@@ -60,6 +60,7 @@ export const LUT_CATEGORIES: LutCategory[] = [
   '90S FILM',
   'KOREAN',
   'NIGHT',
+  'MONO',
   'CUSTOM',
 ];
 
