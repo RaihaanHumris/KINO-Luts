@@ -37,6 +37,7 @@ export interface CameraCanvasHandle {
     onAudioFallback?: () => void
   ) => Promise<{ hasAudio: boolean; mimeType: string }>;
   stopRecording: () => Promise<VideoCaptureResult>;
+  resumeCamera: () => void;
   retryCamera: () => void;
 }
 
@@ -227,35 +228,57 @@ export const CameraCanvas = forwardRef<CameraCanvasHandle, CameraCanvasProps>(
       }
     }, [frameSize]);
 
-    // Initialize WebGL renderer once and run zero-waste frame-deduped render loop
+    // Initialize WebGL renderer once with full context-loss recovery and frame-deduped render loop
     useEffect(() => {
       const canvas = canvasRef.current;
       if (!canvas) return;
 
-      let renderer: WebGLLutRenderer | null = null;
-      try {
-        renderer = new WebGLLutRenderer(canvas, false);
-        renderer.uploadLut(renderStateRef.current.activeLut);
-        rendererRef.current = renderer;
-      } catch (err) {
-        setCameraError(
-          err instanceof Error ? err.message : 'Gagal menginisialisasi WebGL renderer.'
-        );
-        return;
-      }
+      const initRenderer = (): WebGLLutRenderer | null => {
+        try {
+          const next = new WebGLLutRenderer(canvas, false);
+          next.uploadLut(renderStateRef.current.activeLut);
+          rendererRef.current = next;
+          return next;
+        } catch (err) {
+          setCameraError(
+            err instanceof Error ? err.message : 'Gagal menginisialisasi WebGL renderer.'
+          );
+          return null;
+        }
+      };
+
+      let renderer = initRenderer();
+      if (!renderer) return;
 
       let rafId = 0;
       const startTime = performance.now();
       let isPausedForSystem = document.hidden;
+      let isContextLost = false;
       let lastVideoTime = -1;
       let lastUploadedStaticSource: ImageSource | null = null;
       let lastRenderSig = '';
       let lastGrainTick = 0;
 
+      const forceRedrawNextTick = () => {
+        lastRenderSig = '';
+        lastVideoTime = -1;
+      };
+
+      const handleContextLost = (e: Event) => {
+        e.preventDefault();
+        isContextLost = true;
+      };
+
+      const handleContextRestored = () => {
+        isContextLost = false;
+        renderer = initRenderer();
+        forceRedrawNextTick();
+      };
+
       const handleVisibilityChange = () => {
         isPausedForSystem = document.hidden;
         if (!isPausedForSystem) {
-          lastRenderSig = '';
+          forceRedrawNextTick();
         }
       };
 
@@ -263,20 +286,29 @@ export const CameraCanvas = forwardRef<CameraCanvasHandle, CameraCanvasProps>(
         const busy = Boolean((e as CustomEvent<boolean>).detail);
         isPausedForSystem = busy || document.hidden;
         if (!isPausedForSystem) {
-          lastRenderSig = '';
+          forceRedrawNextTick();
         }
       };
 
+      const handleWindowWake = () => {
+        isPausedForSystem = document.hidden;
+        forceRedrawNextTick();
+      };
+
+      canvas.addEventListener('webglcontextlost', handleContextLost, false);
+      canvas.addEventListener('webglcontextrestored', handleContextRestored, false);
       document.addEventListener('visibilitychange', handleVisibilityChange);
+      window.addEventListener('focus', handleWindowWake);
+      window.addEventListener('pageshow', handleWindowWake);
       window.addEventListener('kino:pwa-installing', handleInstallBusy);
 
       const tick = (now: number) => {
         rafId = window.requestAnimationFrame(tick);
-        if (isPausedForSystem) return;
+        if (isPausedForSystem || isContextLost) return;
 
         const state = renderStateRef.current;
         const activeRenderer = rendererRef.current;
-        if (!activeRenderer) return;
+        if (!activeRenderer || activeRenderer.isContextLost()) return;
 
         let source: ImageSource | null = null;
         let mirror = false;
@@ -289,6 +321,10 @@ export const CameraCanvas = forwardRef<CameraCanvasHandle, CameraCanvasProps>(
         } else {
           const video = videoRef.current;
           if (video && video.readyState >= 2 && video.videoWidth > 0) {
+            // If iOS Safari paused the camera <video> after a Share/Download sheet, resume it immediately
+            if (video.paused) {
+              video.play().catch(() => {});
+            }
             source = video;
             mirror = state.facingMode === 'user';
           }
@@ -326,7 +362,7 @@ export const CameraCanvas = forwardRef<CameraCanvasHandle, CameraCanvasProps>(
           const video = source as HTMLVideoElement;
           const videoFrameChanged = video.currentTime !== lastVideoTime;
           if (!videoFrameChanged && !paramsChanged) {
-            // Skip redundant GPU uploads on 90Hz/120Hz Android screens when camera is 30fps
+            // Skip redundant GPU uploads on 90Hz/120Hz screens when camera is 30fps
             return;
           }
           activeRenderer.uploadLut(state.activeLut);
@@ -352,9 +388,13 @@ export const CameraCanvas = forwardRef<CameraCanvasHandle, CameraCanvasProps>(
 
       return () => {
         window.cancelAnimationFrame(rafId);
+        canvas.removeEventListener('webglcontextlost', handleContextLost, false);
+        canvas.removeEventListener('webglcontextrestored', handleContextRestored, false);
         document.removeEventListener('visibilitychange', handleVisibilityChange);
+        window.removeEventListener('focus', handleWindowWake);
+        window.removeEventListener('pageshow', handleWindowWake);
         window.removeEventListener('kino:pwa-installing', handleInstallBusy);
-        renderer?.dispose();
+        rendererRef.current?.dispose();
         rendererRef.current = null;
       };
     }, []);
@@ -511,6 +551,29 @@ export const CameraCanvas = forwardRef<CameraCanvasHandle, CameraCanvasProps>(
         if (!video) return;
         video.srcObject = stream;
 
+        const videoTrack = stream.getVideoTracks()[0];
+        if (videoTrack) {
+          videoTrack.onunmute = () => {
+            if (currentReqId !== requestIdRef.current) return;
+            video.play().catch(() => {});
+          };
+          videoTrack.onended = () => {
+            if (
+              currentReqId !== requestIdRef.current ||
+              document.hidden ||
+              renderStateRef.current.uploadedSource
+            ) {
+              return;
+            }
+            // iOS Safari may end a camera track after system sheets — recover automatically
+            window.setTimeout(() => {
+              if (currentReqId === requestIdRef.current && !renderStateRef.current.uploadedSource) {
+                requestCameraStream(renderStateRef.current.facingMode, false);
+              }
+            }, 300);
+          };
+        }
+
         const finishStart = () => {
           if (currentReqId !== requestIdRef.current) return;
           video.play().catch(() => {});
@@ -532,6 +595,62 @@ export const CameraCanvas = forwardRef<CameraCanvasHandle, CameraCanvasProps>(
       },
       [stopStream, onStatusChange]
     );
+
+    // Ensure iOS camera stream & <video> playback wake back up after Share Sheet / Download popover / background switch
+    const ensureCameraAlive = useCallback(() => {
+      if (renderStateRef.current.uploadedSource || document.hidden) return;
+
+      const video = videoRef.current;
+      const track = streamRef.current?.getVideoTracks()[0];
+
+      if (!track || track.readyState === 'ended') {
+        requestCameraStream(renderStateRef.current.facingMode, false);
+        return;
+      }
+
+      if (video) {
+        if (video.srcObject !== streamRef.current) {
+          video.srcObject = streamRef.current;
+        }
+        if (video.paused || video.readyState < 2) {
+          video.play().catch(() => {});
+        }
+      }
+    }, [requestCameraStream]);
+
+    useEffect(() => {
+      const handleWake = () => {
+        if (!document.hidden) {
+          ensureCameraAlive();
+        }
+      };
+
+      const video = videoRef.current;
+      const handleVideoPause = () => {
+        if (!document.hidden && !renderStateRef.current.uploadedSource) {
+          const track = streamRef.current?.getVideoTracks()[0];
+          if (track && track.readyState === 'live') {
+            window.setTimeout(() => {
+              if (!document.hidden && videoRef.current?.paused) {
+                videoRef.current.play().catch(() => {});
+              }
+            }, 120);
+          }
+        }
+      };
+
+      document.addEventListener('visibilitychange', handleWake);
+      window.addEventListener('focus', handleWake);
+      window.addEventListener('pageshow', handleWake);
+      video?.addEventListener('pause', handleVideoPause);
+
+      return () => {
+        document.removeEventListener('visibilitychange', handleWake);
+        window.removeEventListener('focus', handleWake);
+        window.removeEventListener('pageshow', handleWake);
+        video?.removeEventListener('pause', handleVideoPause);
+      };
+    }, [ensureCameraAlive]);
 
     // Manage getUserMedia lifecycle + listen for live permission state changes
     useEffect(() => {
@@ -618,6 +737,9 @@ export const CameraCanvas = forwardRef<CameraCanvasHandle, CameraCanvasProps>(
     useImperativeHandle(
       ref,
       () => ({
+        resumeCamera: () => {
+          ensureCameraAlive();
+        },
         retryCamera: () => {
           requestCameraStream(renderStateRef.current.facingMode, true);
         },
@@ -635,15 +757,29 @@ export const CameraCanvas = forwardRef<CameraCanvasHandle, CameraCanvasProps>(
             });
           }
 
-          // Case 2: Live Camera — try highest native sensor resolution via ImageCapture first
+          // Case 2: Live Camera — ensure video playback / track is awake (iOS Share Sheet recovery)
           const video = videoRef.current;
-          const track = streamRef.current?.getVideoTracks()[0];
+          let track = streamRef.current?.getVideoTracks()[0];
           const mirror = state.facingMode === 'user';
+
+          if (!track || track.readyState === 'ended') {
+            await requestCameraStream(state.facingMode, true);
+            track = streamRef.current?.getVideoTracks()[0];
+          }
+
+          if (video && video.paused && track && track.readyState === 'live') {
+            await video.play().catch(() => {});
+          }
 
           if (track && track.readyState === 'live' && typeof window.ImageCapture !== 'undefined') {
             try {
               const imageCapture = new window.ImageCapture(track);
-              const photoBlob = await imageCapture.takePhoto();
+              const photoBlob = await Promise.race([
+                imageCapture.takePhoto(),
+                new Promise<never>((_, reject) =>
+                  window.setTimeout(() => reject(new Error('ImageCapture timeout')), 2500)
+                ),
+              ]);
               if (typeof createImageBitmap !== 'undefined') {
                 const bitmap = await createImageBitmap(photoBlob);
                 try {
@@ -664,7 +800,7 @@ export const CameraCanvas = forwardRef<CameraCanvasHandle, CameraCanvasProps>(
           }
 
           if (!video || video.readyState < 2 || video.videoWidth === 0) {
-            throw new Error('Kamera belum siap menangkap gambar.');
+            throw new Error('Kamera sedang memuat ulang. Tunggu sebentar lalu ketuk shutter lagi.');
           }
 
           return renderHighResPhoto(video, state.activeLut, {
@@ -732,7 +868,7 @@ export const CameraCanvas = forwardRef<CameraCanvasHandle, CameraCanvasProps>(
           return { ...result, thumbnailBlob };
         },
       }),
-      []
+      [ensureCameraAlive, requestCameraStream]
     );
 
     // Cleanup interaction timers & active recorder on unmount
@@ -837,13 +973,14 @@ export const CameraCanvas = forwardRef<CameraCanvasHandle, CameraCanvasProps>(
         ref={stageRef}
         className="relative flex-1 min-h-0 w-full bg-[#09090B] flex items-center justify-center overflow-hidden select-none touch-none"
       >
-        {/* Hidden native video source element for WebGL texture upload */}
+        {/* Keep native video in layout tree (opacity-0 1x1px, NOT display:none) so iOS Safari never freezes camera decoding */}
         <video
           ref={videoRef}
           playsInline
           muted
           autoPlay
-          className="hidden"
+          disablePictureInPicture
+          className="pointer-events-none absolute top-0 left-0 w-px h-px opacity-0 -z-10"
           aria-hidden="true"
         />
 

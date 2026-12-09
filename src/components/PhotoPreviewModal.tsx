@@ -10,6 +10,7 @@ interface PhotoPreviewModalProps {
   onDeletePhoto: (id: string) => void;
   onDeleteAllPhotos: () => void;
   onClose: () => void;
+  onAfterSave?: () => void;
   onNotify: (text: string, type?: 'info' | 'success' | 'error') => void;
 }
 
@@ -31,6 +32,7 @@ export const PhotoPreviewModal: React.FC<PhotoPreviewModalProps> = ({
   onDeletePhoto,
   onDeleteAllPhotos,
   onClose,
+  onAfterSave,
   onNotify,
 }) => {
   const [isSaving, setIsSaving] = useState(false);
@@ -97,6 +99,7 @@ export const PhotoPreviewModal: React.FC<PhotoPreviewModalProps> = ({
   const handleAnchorDownloadClick = () => {
     setJustSaved(true);
     onNotify(`Mengunduh ${mediaLabel} ke perangkat (${filename})`, 'success');
+    window.setTimeout(() => onAfterSave?.(), 300);
   };
 
   const handleShareToGallery = async () => {
@@ -134,6 +137,7 @@ export const PhotoPreviewModal: React.FC<PhotoPreviewModalProps> = ({
       onNotify(`Gagal menyimpan ${mediaLabel} ke perangkat.`, 'error');
     } finally {
       setIsSaving(false);
+      window.setTimeout(() => onAfterSave?.(), 150);
     }
   };
 

@@ -435,7 +435,15 @@ export default function App() {
     }, 80);
 
     try {
-      const result = await cameraRef.current.capturePhoto();
+      const result = await Promise.race([
+        cameraRef.current.capturePhoto(),
+        new Promise<never>((_, reject) =>
+          window.setTimeout(
+            () => reject(new Error('Proses foto terlalu lama. Coba ketuk shutter lagi.')),
+            9000
+          )
+        ),
+      ]);
       const url = URL.createObjectURL(result.blob);
       capturedUrlsRef.current.add(url);
 
@@ -586,6 +594,60 @@ export default function App() {
   const canCapture =
     Boolean(uploadedSource) || cameraStatus.mode === 'live';
 
+  const isIOS =
+    typeof navigator !== 'undefined' &&
+    (/iPad|iPhone|iPod/.test(navigator.userAgent) ||
+      (navigator.platform === 'MacIntel' && navigator.maxTouchPoints > 1));
+
+  const resumeLiveCameraSoon = useCallback(() => {
+    window.setTimeout(() => {
+      cameraRef.current?.resumeCamera();
+    }, 120);
+  }, []);
+
+  const handleIOSQuickSave = useCallback(
+    async (item: CapturedPhoto) => {
+      const filename = buildPhotoFilename(item);
+      const fileMime =
+        item.mimeType || (item.mediaType === 'video' ? 'video/mp4' : 'image/jpeg');
+
+      if (
+        typeof navigator !== 'undefined' &&
+        typeof navigator.share === 'function' &&
+        typeof navigator.canShare === 'function'
+      ) {
+        try {
+          const file = new File([item.blob], filename, { type: fileMime });
+          if (navigator.canShare({ files: [file] })) {
+            await navigator.share({
+              files: [file],
+              title: item.mediaType === 'video' ? 'KINO Video' : 'KINO Photo',
+            });
+            showToast(
+              item.mediaType === 'video'
+                ? 'Pilih "Save Video" untuk menyimpan ke Galeri iPhone.'
+                : 'Pilih "Save Image" untuk menyimpan ke Galeri iPhone.',
+              'success'
+            );
+            setQuickSavePhotoId(null);
+            resumeLiveCameraSoon();
+            return;
+          }
+        } catch (err) {
+          resumeLiveCameraSoon();
+          if (err instanceof DOMException && err.name === 'AbortError') {
+            return;
+          }
+        }
+      }
+
+      // Fallback if Web Share is unavailable: open preview modal
+      setPreviewPhotoId(item.id);
+      setQuickSavePhotoId(null);
+    },
+    [showToast, resumeLiveCameraSoon]
+  );
+
   return (
     <main className="h-[100dvh] w-full overflow-hidden flex flex-col bg-white text-[#0F172A]">
       {/* Hidden native file inputs for Photo Upload and .cube LUT Import */}
@@ -703,23 +765,37 @@ export default function App() {
               </p>
             </div>
 
-            <a
-              href={quickSavePhoto.url}
-              download={buildPhotoFilename(quickSavePhoto)}
-              onClick={() => {
-                showToast(
-                  quickSavePhoto.mediaType === 'video'
-                    ? 'Mengunduh video ke penyimpanan HP...'
-                    : 'Mengunduh foto ke penyimpanan HP...',
-                  'success'
-                );
-                setQuickSavePhotoId(null);
-              }}
-              className="h-9 px-3 bg-[#0F172A] hover:bg-slate-800 active:scale-[0.98] text-white text-[11px] font-semibold flex items-center gap-1.5 whitespace-nowrap shrink-0 transition"
-            >
-              <Download className="w-3.5 h-3.5" strokeWidth={1.8} />
-              <span>Unduh Sekarang</span>
-            </a>
+            {isIOS ? (
+              <button
+                type="button"
+                onClick={() => {
+                  void handleIOSQuickSave(quickSavePhoto);
+                }}
+                className="h-9 px-3 bg-[#0F172A] hover:bg-slate-800 active:scale-[0.98] text-white text-[11px] font-semibold flex items-center gap-1.5 whitespace-nowrap shrink-0 transition"
+              >
+                <Download className="w-3.5 h-3.5" strokeWidth={1.8} />
+                <span>Simpan</span>
+              </button>
+            ) : (
+              <a
+                href={quickSavePhoto.url}
+                download={buildPhotoFilename(quickSavePhoto)}
+                onClick={() => {
+                  showToast(
+                    quickSavePhoto.mediaType === 'video'
+                      ? 'Mengunduh video ke penyimpanan HP...'
+                      : 'Mengunduh foto ke penyimpanan HP...',
+                    'success'
+                  );
+                  setQuickSavePhotoId(null);
+                  resumeLiveCameraSoon();
+                }}
+                className="h-9 px-3 bg-[#0F172A] hover:bg-slate-800 active:scale-[0.98] text-white text-[11px] font-semibold flex items-center gap-1.5 whitespace-nowrap shrink-0 transition"
+              >
+                <Download className="w-3.5 h-3.5" strokeWidth={1.8} />
+                <span>Unduh Sekarang</span>
+              </a>
+            )}
 
             <button
               type="button"
@@ -777,7 +853,7 @@ export default function App() {
         />
       )}
 
-      {/* Fullscreen Photo Preview & Save / Delete Modal */}
+      {/* Fullscreen Photo & Video Preview / Save / Delete Modal */}
       {previewPhotoId && (
         <PhotoPreviewModal
           photos={capturedPhotos}
@@ -785,7 +861,11 @@ export default function App() {
           onSelectPhoto={setPreviewPhotoId}
           onDeletePhoto={handleDeletePhoto}
           onDeleteAllPhotos={handleDeleteAllPhotos}
-          onClose={() => setPreviewPhotoId(null)}
+          onAfterSave={resumeLiveCameraSoon}
+          onClose={() => {
+            setPreviewPhotoId(null);
+            resumeLiveCameraSoon();
+          }}
           onNotify={showToast}
         />
       )}

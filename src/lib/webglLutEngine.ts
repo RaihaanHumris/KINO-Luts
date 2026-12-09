@@ -360,6 +360,10 @@ export class WebGLLutRenderer {
     return this.gl.getParameter(this.gl.MAX_TEXTURE_SIZE) as number;
   }
 
+  public isContextLost(): boolean {
+    return this.gl.isContextLost();
+  }
+
   public uploadLut(preset: LutPreset): void {
     const cacheKey = `${preset.id}:${preset.revision ?? 0}`;
     if (this.activeLutId === cacheKey) {
@@ -484,9 +488,98 @@ export class WebGLLutRenderer {
   }
 }
 
+interface SharedExportPipeline {
+  canvas: HTMLCanvasElement;
+  renderer: WebGLLutRenderer;
+}
+
+let sharedExportPipeline: SharedExportPipeline | null = null;
+
+function getSharedExportPipeline(): SharedExportPipeline {
+  if (sharedExportPipeline && !sharedExportPipeline.renderer.isContextLost()) {
+    return sharedExportPipeline;
+  }
+  if (sharedExportPipeline) {
+    try {
+      sharedExportPipeline.renderer.dispose();
+    } catch {
+      // Ignore cleanup errors on lost context
+    }
+    sharedExportPipeline = null;
+  }
+  const canvas = document.createElement('canvas');
+  canvas.width = 1;
+  canvas.height = 1;
+  const renderer = new WebGLLutRenderer(canvas, true);
+  sharedExportPipeline = { canvas, renderer };
+  return sharedExportPipeline;
+}
+
+function dataUrlToBlob(dataUrl: string): Blob {
+  const parts = dataUrl.split(',');
+  const mimeMatch = parts[0]?.match(/:(.*?);/);
+  const mime = mimeMatch ? mimeMatch[1] : 'image/jpeg';
+  const binary = atob(parts[1] || '');
+  const bytes = new Uint8Array(binary.length);
+  for (let i = 0; i < binary.length; i++) {
+    bytes[i] = binary.charCodeAt(i);
+  }
+  return new Blob([bytes], { type: mime });
+}
+
+function canvasToJpegBlobSafe(canvas: HTMLCanvasElement, quality = 0.95): Promise<Blob> {
+  return new Promise<Blob>((resolve, reject) => {
+    let settled = false;
+
+    const timer = window.setTimeout(() => {
+      if (settled) return;
+      settled = true;
+      try {
+        const fallbackUrl = canvas.toDataURL('image/jpeg', quality);
+        resolve(dataUrlToBlob(fallbackUrl));
+      } catch {
+        reject(new Error('Ekspor gambar melewati batas waktu. Coba ambil foto ulang.'));
+      }
+    }, 5500);
+
+    try {
+      canvas.toBlob(
+        (result) => {
+          if (settled) return;
+          settled = true;
+          window.clearTimeout(timer);
+          if (result && result.size > 0) {
+            resolve(result);
+            return;
+          }
+          try {
+            const fallbackUrl = canvas.toDataURL('image/jpeg', quality);
+            resolve(dataUrlToBlob(fallbackUrl));
+          } catch {
+            reject(new Error('Gagal mengekspor gambar JPEG resolusi tinggi.'));
+          }
+        },
+        'image/jpeg',
+        quality
+      );
+    } catch {
+      if (settled) return;
+      settled = true;
+      window.clearTimeout(timer);
+      try {
+        const fallbackUrl = canvas.toDataURL('image/jpeg', quality);
+        resolve(dataUrlToBlob(fallbackUrl));
+      } catch {
+        reject(new Error('Gagal mengekspor gambar JPEG resolusi tinggi.'));
+      }
+    }
+  });
+}
+
 /**
- * Renders a high-resolution photo through a dedicated offscreen WebGL LUT pipeline,
- * safely clamping the longest edge to Math.min(4096, gl.MAX_TEXTURE_SIZE) to prevent GPU OOM crashes.
+ * Renders a high-resolution photo through a reusable offscreen WebGL LUT pipeline.
+ * Reusing one offscreen context and shrinking its backing buffer back to 1x1 after export
+ * prevents iOS Safari WebKit from evicting the live camera WebGL context under 4K GPU load.
  */
 export async function renderHighResPhoto(
   source: ImageSource,
@@ -499,8 +592,7 @@ export async function renderHighResPhoto(
     throw new Error('Sumber gambar belum siap untuk diproses.');
   }
 
-  const offscreen = document.createElement('canvas');
-  const renderer = new WebGLLutRenderer(offscreen, true);
+  const { canvas: offscreen, renderer } = getSharedExportPipeline();
 
   try {
     const maxEdge = Math.min(maxEdgeLimit, renderer.getMaxTextureSize());
@@ -525,22 +617,11 @@ export async function renderHighResPhoto(
       time: 42.17,
     });
 
-    const blob = await new Promise<Blob>((resolve, reject) => {
-      offscreen.toBlob(
-        (result) => {
-          if (result) {
-            resolve(result);
-          } else {
-            reject(new Error('Gagal mengekspor gambar JPEG resolusi tinggi.'));
-          }
-        },
-        'image/jpeg',
-        0.95
-      );
-    });
-
+    const blob = await canvasToJpegBlobSafe(offscreen, 0.95);
     return { blob, width: outW, height: outH };
   } finally {
-    renderer.dispose();
+    // Immediately release 4K offscreen framebuffer RAM while keeping the context warm
+    offscreen.width = 1;
+    offscreen.height = 1;
   }
 }
