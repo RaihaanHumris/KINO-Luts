@@ -1,4 +1,5 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { Download, X } from 'lucide-react';
 import { BottomControlDeck } from './components/BottomControlDeck';
 import {
   CameraCanvas,
@@ -6,7 +7,10 @@ import {
   type CameraStatusInfo,
 } from './components/CameraCanvas';
 import { CustomLutPanel } from './components/CustomLutPanel';
-import { PhotoPreviewModal } from './components/PhotoPreviewModal';
+import {
+  buildPhotoFilename,
+  PhotoPreviewModal,
+} from './components/PhotoPreviewModal';
 import { TopBar } from './components/TopBar';
 import { createCalibrationChartCanvas } from './lib/calibrationChart';
 import {
@@ -71,6 +75,7 @@ export default function App() {
   // Capture & session gallery state
   const [capturedPhotos, setCapturedPhotos] = useState<CapturedPhoto[]>([]);
   const [previewPhotoId, setPreviewPhotoId] = useState<string | null>(null);
+  const [quickSavePhotoId, setQuickSavePhotoId] = useState<string | null>(null);
   const [isCapturing, setIsCapturing] = useState<boolean>(false);
   const [isFlashing, setIsFlashing] = useState<boolean>(false);
   const [cameraStatus, setCameraStatus] = useState<CameraStatusInfo>({
@@ -83,6 +88,7 @@ export default function App() {
   // Subtle toast notification
   const [toast, setToast] = useState<ToastMessage | null>(null);
   const toastTimerRef = useRef<number | null>(null);
+  const quickSaveTimerRef = useRef<number | null>(null);
 
   const cameraRef = useRef<CameraCanvasHandle | null>(null);
   const photoInputRef = useRef<HTMLInputElement | null>(null);
@@ -118,6 +124,7 @@ export default function App() {
     const urlSet = capturedUrlsRef.current;
     return () => {
       if (toastTimerRef.current) window.clearTimeout(toastTimerRef.current);
+      if (quickSaveTimerRef.current) window.clearTimeout(quickSaveTimerRef.current);
       urlSet.forEach((url) => URL.revokeObjectURL(url));
       urlSet.clear();
     };
@@ -344,11 +351,14 @@ export default function App() {
           const fallbackPhoto = next[Math.min(idx, next.length - 1)];
           setPreviewPhotoId(fallbackPhoto.id);
         }
+        if (quickSavePhotoId === id) {
+          setQuickSavePhotoId(null);
+        }
         return next;
       });
       showToast('Foto dihapus dari sesi.', 'info');
     },
-    [previewPhotoId, showToast]
+    [previewPhotoId, quickSavePhotoId, showToast]
   );
 
   // Clear all captured photos in current session
@@ -361,6 +371,7 @@ export default function App() {
       return [];
     });
     setPreviewPhotoId(null);
+    setQuickSavePhotoId(null);
     showToast('Semua foto sesi telah dihapus.', 'info');
   }, [showToast]);
 
@@ -398,14 +409,15 @@ export default function App() {
 
       setCapturedPhotos((prev) => [newPhoto, ...prev]);
 
-      // In Photo Edit mode, open preview modal immediately so user can save right away
+      // In Photo Edit mode, open preview modal immediately; in Live Camera mode, show immediate Unduh Sekarang bar
       if (uploadedSource) {
         setPreviewPhotoId(newPhoto.id);
       } else {
-        showToast(
-          `Foto tersimpan (${result.width}×${result.height}) — ketuk thumbnail kiri untuk unduh.`,
-          'success'
-        );
+        setQuickSavePhotoId(newPhoto.id);
+        if (quickSaveTimerRef.current) window.clearTimeout(quickSaveTimerRef.current);
+        quickSaveTimerRef.current = window.setTimeout(() => {
+          setQuickSavePhotoId(null);
+        }, 9000);
       }
     } catch (err) {
       showToast(
@@ -427,6 +439,10 @@ export default function App() {
   ]);
 
   const latestPhoto = capturedPhotos[0] ?? null;
+  const quickSavePhoto = useMemo(
+    () => capturedPhotos.find((p) => p.id === quickSavePhotoId) ?? null,
+    [capturedPhotos, quickSavePhotoId]
+  );
   const canCapture =
     Boolean(uploadedSource) || cameraStatus.mode === 'live';
 
@@ -494,6 +510,59 @@ export default function App() {
             }`}
           >
             {toast.text}
+          </div>
+        )}
+
+        {/* Instant Post-Capture Quick Download Bar (one-tap Unduh Sekarang for Android & Desktop) */}
+        {quickSavePhoto && !previewPhotoId && !isCustomStudioOpen && (
+          <div className="absolute bottom-3 left-1/2 -translate-x-1/2 z-30 w-[calc(100%-1.5rem)] max-w-md bg-white border border-[#E2E8F0] p-2 flex items-center gap-2.5">
+            <button
+              type="button"
+              onClick={() => {
+                setPreviewPhotoId(quickSavePhoto.id);
+                setQuickSavePhotoId(null);
+              }}
+              className="w-10 h-10 shrink-0 border border-[#E2E8F0] bg-[#09090B] overflow-hidden"
+              title="Buka pratinjau penuh"
+            >
+              <img
+                src={quickSavePhoto.url}
+                alt={quickSavePhoto.lutCode}
+                referrerPolicy="no-referrer"
+                className="w-full h-full object-cover"
+              />
+            </button>
+
+            <div className="min-w-0 flex-1">
+              <p className="text-[11px] font-semibold text-[#0F172A] truncate">
+                Foto siap disimpan
+              </p>
+              <p className="font-mono text-[10px] text-[#64748B] tabular-nums truncate">
+                {quickSavePhoto.lutCode} · {quickSavePhoto.width}×{quickSavePhoto.height}
+              </p>
+            </div>
+
+            <a
+              href={quickSavePhoto.url}
+              download={buildPhotoFilename(quickSavePhoto)}
+              onClick={() => {
+                showToast('Mengunduh foto ke penyimpanan HP...', 'success');
+                setQuickSavePhotoId(null);
+              }}
+              className="h-9 px-3 bg-[#0F172A] hover:bg-slate-800 active:scale-[0.98] text-white text-[11px] font-semibold flex items-center gap-1.5 whitespace-nowrap shrink-0 transition"
+            >
+              <Download className="w-3.5 h-3.5" strokeWidth={1.8} />
+              <span>Unduh Sekarang</span>
+            </a>
+
+            <button
+              type="button"
+              onClick={() => setQuickSavePhotoId(null)}
+              aria-label="Tutup banner unduh"
+              className="w-8 h-8 flex items-center justify-center text-[#64748B] hover:text-[#0F172A] shrink-0"
+            >
+              <X className="w-3.5 h-3.5" strokeWidth={1.75} />
+            </button>
           </div>
         )}
       </div>

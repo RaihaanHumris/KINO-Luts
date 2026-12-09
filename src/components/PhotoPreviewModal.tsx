@@ -12,7 +12,7 @@ interface PhotoPreviewModalProps {
   onNotify: (text: string, type?: 'info' | 'success' | 'error') => void;
 }
 
-function buildFilename(photo: CapturedPhoto): string {
+export function buildPhotoFilename(photo: CapturedPhoto): string {
   const d = new Date(photo.timestamp);
   const pad = (n: number) => String(n).padStart(2, '0');
   const stamp = `${d.getFullYear()}${pad(d.getMonth() + 1)}${pad(d.getDate())}-${pad(
@@ -58,6 +58,8 @@ export const PhotoPreviewModal: React.FC<PhotoPreviewModalProps> = ({
     (/iPad|iPhone|iPod/.test(navigator.userAgent) ||
       (navigator.platform === 'MacIntel' && navigator.maxTouchPoints > 1));
 
+  const filename = buildPhotoFilename(activePhoto);
+
   const canUseWebShare = (() => {
     if (
       typeof navigator === 'undefined' ||
@@ -67,7 +69,7 @@ export const PhotoPreviewModal: React.FC<PhotoPreviewModalProps> = ({
       return false;
     }
     try {
-      const testFile = new File([activePhoto.blob], buildFilename(activePhoto), {
+      const testFile = new File([activePhoto.blob], filename, {
         type: 'image/jpeg',
       });
       return navigator.canShare({ files: [testFile] });
@@ -77,29 +79,23 @@ export const PhotoPreviewModal: React.FC<PhotoPreviewModalProps> = ({
   })();
 
   const triggerDownload = (photo: CapturedPhoto) => {
-    const filename = buildFilename(photo);
+    const name = buildPhotoFilename(photo);
     const link = document.createElement('a');
     link.href = photo.url;
-    link.download = filename;
+    link.download = name;
     document.body.appendChild(link);
     link.click();
     document.body.removeChild(link);
-    return filename;
+    return name;
   };
 
-  const handleDownloadNow = () => {
-    try {
-      const filename = triggerDownload(activePhoto);
-      setJustSaved(true);
-      onNotify(`Foto diunduh ke galeri (${filename})`, 'success');
-    } catch {
-      onNotify('Gagal mengunduh foto ke perangkat.', 'error');
-    }
+  const handleAnchorDownloadClick = () => {
+    setJustSaved(true);
+    onNotify(`Mengunduh foto ke perangkat (${filename})`, 'success');
   };
 
   const handleShareToGallery = async () => {
     setIsSaving(true);
-    const filename = buildFilename(activePhoto);
 
     try {
       if (canUseWebShare) {
@@ -118,17 +114,15 @@ export const PhotoPreviewModal: React.FC<PhotoPreviewModalProps> = ({
           );
           return;
         } catch (err) {
-          // If user dismissed iOS/Android share sheet, do not force fallback download
           if (err instanceof DOMException && err.name === 'AbortError') {
             return;
           }
-          // Otherwise fall through to automatic download
         }
       }
 
       triggerDownload(activePhoto);
       setJustSaved(true);
-      onNotify(`Foto disimpan sebagai ${filename}`, 'success');
+      onNotify(`Foto diunduh sebagai ${filename}`, 'success');
     } catch {
       onNotify('Gagal menyimpan foto ke perangkat.', 'error');
     } finally {
@@ -277,12 +271,12 @@ export const PhotoPreviewModal: React.FC<PhotoPreviewModalProps> = ({
                   type="button"
                   onClick={handleShareToGallery}
                   disabled={isSaving}
-                  className="h-11 flex-1 px-4 bg-[#0F172A] hover:bg-slate-800 active:scale-[0.99] text-white text-xs font-semibold flex items-center justify-center gap-2 transition disabled:opacity-60 whitespace-nowrap"
+                  className="h-11 flex-1 px-3.5 bg-[#0F172A] hover:bg-slate-800 active:scale-[0.99] text-white text-xs font-semibold flex items-center justify-center gap-2 transition disabled:opacity-60 whitespace-nowrap"
                 >
                   {justSaved ? (
                     <>
                       <Check className="w-4 h-4 text-[#FCA5A5]" strokeWidth={2} />
-                      <span>Tersimpan — Simpan Lagi</span>
+                      <span>Tersimpan</span>
                     </>
                   ) : (
                     <>
@@ -291,35 +285,36 @@ export const PhotoPreviewModal: React.FC<PhotoPreviewModalProps> = ({
                     </>
                   )}
                 </button>
-                <button
-                  type="button"
-                  onClick={handleDownloadNow}
-                  title="Download file JPEG langsung"
-                  aria-label="Download Sekarang"
-                  className="h-11 px-3 border border-[#E2E8F0] bg-white hover:bg-[#F8FAFC] active:scale-[0.98] text-[#0F172A] flex items-center justify-center transition shrink-0"
+                <a
+                  href={activePhoto.url}
+                  download={filename}
+                  onClick={handleAnchorDownloadClick}
+                  className="h-11 px-3 border border-[#E2E8F0] bg-white hover:bg-[#F8FAFC] active:scale-[0.98] text-xs font-medium text-[#0F172A] flex items-center justify-center gap-1.5 transition shrink-0 whitespace-nowrap"
                 >
                   <Download className="w-4 h-4" strokeWidth={1.75} />
-                </button>
+                  <span>Unduh</span>
+                </a>
               </>
             ) : (
               <>
-                <button
-                  type="button"
-                  onClick={handleDownloadNow}
+                <a
+                  href={activePhoto.url}
+                  download={filename}
+                  onClick={handleAnchorDownloadClick}
                   className="h-11 flex-1 px-4 bg-[#0F172A] hover:bg-slate-800 active:scale-[0.99] text-white text-xs font-semibold flex items-center justify-center gap-2 transition whitespace-nowrap"
                 >
                   {justSaved ? (
                     <>
                       <Check className="w-4 h-4 text-[#FCA5A5]" strokeWidth={2} />
-                      <span>Terunduh — Download Lagi</span>
+                      <span>Terunduh — Unduh Lagi</span>
                     </>
                   ) : (
                     <>
                       <Download className="w-4 h-4" strokeWidth={1.75} />
-                      <span>Download Sekarang</span>
+                      <span>Unduh Sekarang</span>
                     </>
                   )}
-                </button>
+                </a>
 
                 {canUseWebShare && (
                   <button
@@ -331,7 +326,7 @@ export const PhotoPreviewModal: React.FC<PhotoPreviewModalProps> = ({
                     className="h-11 px-3.5 border border-[#E2E8F0] bg-white hover:bg-[#F8FAFC] active:scale-[0.98] text-xs font-medium text-[#0F172A] flex items-center justify-center gap-1.5 transition shrink-0 disabled:opacity-60 whitespace-nowrap"
                   >
                     <Share2 className="w-4 h-4" strokeWidth={1.75} />
-                    <span className="hidden xs:inline sm:inline">Bagikan</span>
+                    <span className="hidden sm:inline">Bagikan</span>
                   </button>
                 )}
               </>
