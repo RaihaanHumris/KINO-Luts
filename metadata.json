@@ -1,0 +1,6 @@
+{
+  "name": "KINO",
+  "description": "Real-time 3D LUT WebGL camera & film color grading web app with .cube support — 100% client-side.",
+  "requestFramePermissions": ["camera"],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}

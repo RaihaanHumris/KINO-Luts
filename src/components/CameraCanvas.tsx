@@ -1,0 +1,769 @@
+import React, {
+  forwardRef,
+  useCallback,
+  useEffect,
+  useImperativeHandle,
+  useRef,
+  useState,
+} from 'react';
+import { Camera, ImagePlus, Palette, RotateCcw, SunMedium } from 'lucide-react';
+import {
+  renderHighResPhoto,
+  WebGLLutRenderer,
+  type ImageSource,
+} from '../lib/webglLutEngine';
+import {
+  getAspectRatioValue,
+  type AspectRatio,
+  type FacingMode,
+  type GrainLevel,
+  type LutPreset,
+} from '../lib/types';
+
+export interface CameraCanvasHandle {
+  capturePhoto: () => Promise<{ blob: Blob; width: number; height: number }>;
+  retryCamera: () => void;
+}
+
+export interface CameraStatusInfo {
+  mode: 'live' | 'photo' | 'chart' | 'loading' | 'error';
+  width: number;
+  height: number;
+  webglVersion: 1 | 2;
+}
+
+interface CameraCanvasProps {
+  activeLut: LutPreset;
+  intensity: number; // 0..1
+  exposure: number; // -1..1 EV
+  onExposureChange: (ev: number) => void;
+  grain: GrainLevel;
+  aspectRatio: AspectRatio;
+  showGrid: boolean;
+  facingMode: FacingMode;
+  uploadedSource: HTMLImageElement | HTMLCanvasElement | null;
+  isCalibrationMode: boolean;
+  isFlashing: boolean;
+  onStatusChange: (status: CameraStatusInfo) => void;
+  onRequestUploadPhoto: () => void;
+  onEnableCalibrationChart: () => void;
+}
+
+interface FocusPoint {
+  x: number; // percentage 0..100 inside frame
+  y: number;
+  key: number;
+}
+
+interface ImageCaptureLike {
+  takePhoto: () => Promise<Blob>;
+}
+
+declare global {
+  interface Window {
+    ImageCapture?: new (track: MediaStreamTrack) => ImageCaptureLike;
+  }
+}
+
+export const CameraCanvas = forwardRef<CameraCanvasHandle, CameraCanvasProps>(
+  function CameraCanvas(
+    {
+      activeLut,
+      intensity,
+      exposure,
+      onExposureChange,
+      grain,
+      aspectRatio,
+      showGrid,
+      facingMode,
+      uploadedSource,
+      isCalibrationMode,
+      isFlashing,
+      onStatusChange,
+      onRequestUploadPhoto,
+      onEnableCalibrationChart,
+    },
+    ref
+  ) {
+    const stageRef = useRef<HTMLDivElement | null>(null);
+    const canvasRef = useRef<HTMLCanvasElement | null>(null);
+    const videoRef = useRef<HTMLVideoElement | null>(null);
+    const rendererRef = useRef<WebGLLutRenderer | null>(null);
+    const streamRef = useRef<MediaStream | null>(null);
+
+    const [frameSize, setFrameSize] = useState<{ width: number; height: number }>({
+      width: 360,
+      height: 480,
+    });
+    const [cameraError, setCameraError] = useState<string | null>(null);
+    const [isStartingCamera, setIsStartingCamera] = useState<boolean>(true);
+    const [cameraAttempt, setCameraAttempt] = useState<number>(0);
+
+    // Interactive viewfinder states
+    const [isComparingOriginal, setIsComparingOriginal] = useState<boolean>(false);
+    const [focusPoint, setFocusPoint] = useState<FocusPoint | null>(null);
+    const [showEvControl, setShowEvControl] = useState<boolean>(false);
+
+    const holdTimerRef = useRef<number | null>(null);
+    const focusHideTimerRef = useRef<number | null>(null);
+    const evHideTimerRef = useRef<number | null>(null);
+    const didHoldCompareRef = useRef<boolean>(false);
+
+    // Keep latest render params in a ref for zero-recreation 60fps RAF loop
+    const renderStateRef = useRef({
+      activeLut,
+      intensity,
+      exposure,
+      grain,
+      aspectRatio,
+      facingMode,
+      uploadedSource,
+      isComparingOriginal,
+    });
+
+    useEffect(() => {
+      renderStateRef.current = {
+        activeLut,
+        intensity,
+        exposure,
+        grain,
+        aspectRatio,
+        facingMode,
+        uploadedSource,
+        isComparingOriginal,
+      };
+    }, [
+      activeLut,
+      intensity,
+      exposure,
+      grain,
+      aspectRatio,
+      facingMode,
+      uploadedSource,
+      isComparingOriginal,
+    ]);
+
+    // Upload new 3D LUT texture whenever activeLut changes
+    useEffect(() => {
+      if (rendererRef.current) {
+        rendererRef.current.uploadLut(activeLut);
+      }
+    }, [activeLut]);
+
+    // Compute exact fitted aspect-ratio frame dimensions inside the dark viewfinder stage
+    const updateFrameLayout = useCallback(() => {
+      const stage = stageRef.current;
+      if (!stage) return;
+      const rect = stage.getBoundingClientRect();
+      const availW = Math.max(1, rect.width);
+      const availH = Math.max(1, rect.height);
+      const targetRatio = getAspectRatioValue(aspectRatio);
+
+      let width: number;
+      let height: number;
+      if (availW / availH > targetRatio) {
+        height = availH;
+        width = height * targetRatio;
+      } else {
+        width = availW;
+        height = width / targetRatio;
+      }
+
+      setFrameSize({
+        width: Math.max(1, Math.floor(width)),
+        height: Math.max(1, Math.floor(height)),
+      });
+    }, [aspectRatio]);
+
+    useEffect(() => {
+      updateFrameLayout();
+      const stage = stageRef.current;
+      if (!stage || typeof ResizeObserver === 'undefined') return;
+      const observer = new ResizeObserver(() => updateFrameLayout());
+      observer.observe(stage);
+      return () => observer.disconnect();
+    }, [updateFrameLayout]);
+
+    // Sync WebGL backing store pixel size with DPR (capped at 2 for 60fps on high-DPI phones)
+    useEffect(() => {
+      const canvas = canvasRef.current;
+      if (!canvas) return;
+      const dpr = Math.min(window.devicePixelRatio || 1, 2);
+      const targetW = Math.max(2, Math.round(frameSize.width * dpr));
+      const targetH = Math.max(2, Math.round(frameSize.height * dpr));
+      if (canvas.width !== targetW || canvas.height !== targetH) {
+        canvas.width = targetW;
+        canvas.height = targetH;
+      }
+    }, [frameSize]);
+
+    // Initialize WebGL renderer once and run 60fps loop
+    useEffect(() => {
+      const canvas = canvasRef.current;
+      if (!canvas) return;
+
+      let renderer: WebGLLutRenderer | null = null;
+      try {
+        renderer = new WebGLLutRenderer(canvas, false);
+        renderer.uploadLut(renderStateRef.current.activeLut);
+        rendererRef.current = renderer;
+      } catch (err) {
+        setCameraError(
+          err instanceof Error ? err.message : 'Gagal menginisialisasi WebGL renderer.'
+        );
+        return;
+      }
+
+      let rafId = 0;
+      const startTime = performance.now();
+
+      const tick = (now: number) => {
+        const state = renderStateRef.current;
+        const activeRenderer = rendererRef.current;
+        if (activeRenderer) {
+          let source: ImageSource | null = null;
+          let mirror = false;
+
+          if (state.uploadedSource) {
+            source = state.uploadedSource;
+            mirror = false;
+          } else {
+            const video = videoRef.current;
+            if (video && video.readyState >= 2 && video.videoWidth > 0) {
+              source = video;
+              mirror = state.facingMode === 'user';
+            }
+          }
+
+          if (source) {
+            activeRenderer.uploadLut(state.activeLut);
+            activeRenderer.renderFrame(source, {
+              intensity: state.isComparingOriginal ? 0 : state.intensity,
+              exposure: state.exposure,
+              grain: state.grain,
+              mirror,
+              aspectRatio: state.aspectRatio,
+              time: ((now - startTime) * 0.001) % 1000,
+            });
+          }
+        }
+        rafId = window.requestAnimationFrame(tick);
+      };
+
+      rafId = window.requestAnimationFrame(tick);
+
+      return () => {
+        window.cancelAnimationFrame(rafId);
+        renderer?.dispose();
+        rendererRef.current = null;
+      };
+    }, []);
+
+    // Stop camera tracks cleanly helper
+    const stopStream = useCallback(() => {
+      if (streamRef.current) {
+        streamRef.current.getTracks().forEach((t) => t.stop());
+        streamRef.current = null;
+      }
+      if (videoRef.current) {
+        videoRef.current.srcObject = null;
+      }
+    }, []);
+
+    // Manage getUserMedia live camera stream (paused automatically when editing uploaded photo)
+    useEffect(() => {
+      if (uploadedSource) {
+        stopStream();
+        setCameraError(null);
+        setIsStartingCamera(false);
+        const w =
+          uploadedSource instanceof HTMLImageElement
+            ? uploadedSource.naturalWidth || uploadedSource.width
+            : uploadedSource.width;
+        const h =
+          uploadedSource instanceof HTMLImageElement
+            ? uploadedSource.naturalHeight || uploadedSource.height
+            : uploadedSource.height;
+        onStatusChange({
+          mode: isCalibrationMode ? 'chart' : 'photo',
+          width: w,
+          height: h,
+          webglVersion: rendererRef.current?.isWebGL2 ? 2 : 1,
+        });
+        return;
+      }
+
+      let cancelled = false;
+      setIsStartingCamera(true);
+      setCameraError(null);
+      onStatusChange({
+        mode: 'loading',
+        width: 0,
+        height: 0,
+        webglVersion: rendererRef.current?.isWebGL2 ? 2 : 1,
+      });
+
+      const startCamera = async () => {
+        stopStream();
+
+        if (
+          typeof navigator === 'undefined' ||
+          !navigator.mediaDevices ||
+          !navigator.mediaDevices.getUserMedia
+        ) {
+          if (!cancelled) {
+            setIsStartingCamera(false);
+            setCameraError(
+              'Akses kamera tidak tersedia di browser atau konteks non-HTTPS ini. Anda dapat mengedit foto langsung dari galeri.'
+            );
+            onStatusChange({
+              mode: 'error',
+              width: 0,
+              height: 0,
+              webglVersion: rendererRef.current?.isWebGL2 ? 2 : 1,
+            });
+          }
+          return;
+        }
+
+        const constraintAttempts: MediaStreamConstraints[] = [
+          {
+            audio: false,
+            video: {
+              facingMode: { ideal: facingMode },
+              width: { ideal: 3840 },
+              height: { ideal: 2160 },
+            },
+          },
+          {
+            audio: false,
+            video: {
+              facingMode,
+              width: { ideal: 1920 },
+              height: { ideal: 1080 },
+            },
+          },
+          {
+            audio: false,
+            video: true,
+          },
+        ];
+
+        let stream: MediaStream | null = null;
+        let lastErr: unknown = null;
+
+        for (const constraints of constraintAttempts) {
+          try {
+            stream = await navigator.mediaDevices.getUserMedia(constraints);
+            break;
+          } catch (err) {
+            lastErr = err;
+            // If user explicitly denied permission, do not retry looser constraints
+            if (err instanceof DOMException && err.name === 'NotAllowedError') {
+              break;
+            }
+          }
+        }
+
+        if (cancelled) {
+          stream?.getTracks().forEach((t) => t.stop());
+          return;
+        }
+
+        if (!stream) {
+          setIsStartingCamera(false);
+          let message = 'Kamera tidak dapat diakses. Gunakan foto dari galeri untuk menerapkan LUT.';
+          if (lastErr instanceof DOMException) {
+            if (lastErr.name === 'NotAllowedError' || lastErr.name === 'PermissionDeniedError') {
+              message =
+                'Izin kamera ditolak. Aktifkan izin kamera pada pengaturan browser atau edit foto langsung dari galeri.';
+            } else if (lastErr.name === 'NotFoundError' || lastErr.name === 'DevicesNotFoundError') {
+              message =
+                'Perangkat kamera tidak ditemukan. Anda tetap dapat menerapkan 3D LUT pada foto dari galeri.';
+            } else if (lastErr.name === 'NotReadableError') {
+              message =
+                'Kamera sedang digunakan oleh aplikasi lain. Tutup aplikasi tersebut lalu coba lagi.';
+            }
+          }
+          setCameraError(message);
+          onStatusChange({
+            mode: 'error',
+            width: 0,
+            height: 0,
+            webglVersion: rendererRef.current?.isWebGL2 ? 2 : 1,
+          });
+          return;
+        }
+
+        streamRef.current = stream;
+        const video = videoRef.current;
+        if (!video) return;
+        video.srcObject = stream;
+
+        const handleLoadedMetadata = () => {
+          if (cancelled) return;
+          video.play().catch(() => {});
+          setIsStartingCamera(false);
+          onStatusChange({
+            mode: 'live',
+            width: video.videoWidth,
+            height: video.videoHeight,
+            webglVersion: rendererRef.current?.isWebGL2 ? 2 : 1,
+          });
+        };
+
+        if (video.readyState >= 1 && video.videoWidth > 0) {
+          handleLoadedMetadata();
+        } else {
+          video.onloadedmetadata = handleLoadedMetadata;
+        }
+      };
+
+      startCamera();
+
+      return () => {
+        cancelled = true;
+        stopStream();
+      };
+    }, [facingMode, uploadedSource, isCalibrationMode, cameraAttempt, stopStream, onStatusChange]);
+
+    // Imperative photo capture pipeline (ImageCapture.takePhoto() -> video full-res fallback -> uploaded image)
+    useImperativeHandle(
+      ref,
+      () => ({
+        retryCamera: () => {
+          setCameraAttempt((n) => n + 1);
+        },
+        capturePhoto: async () => {
+          const state = renderStateRef.current;
+
+          // Case 1: Editing an uploaded gallery photo or calibration chart
+          if (state.uploadedSource) {
+            return renderHighResPhoto(state.uploadedSource, state.activeLut, {
+              intensity: state.intensity,
+              exposure: state.exposure,
+              grain: state.grain,
+              mirror: false,
+              aspectRatio: state.aspectRatio,
+            });
+          }
+
+          // Case 2: Live Camera — try highest native sensor resolution via ImageCapture first
+          const video = videoRef.current;
+          const track = streamRef.current?.getVideoTracks()[0];
+          const mirror = state.facingMode === 'user';
+
+          if (track && track.readyState === 'live' && typeof window.ImageCapture !== 'undefined') {
+            try {
+              const imageCapture = new window.ImageCapture(track);
+              const photoBlob = await imageCapture.takePhoto();
+              if (typeof createImageBitmap !== 'undefined') {
+                const bitmap = await createImageBitmap(photoBlob);
+                try {
+                  return await renderHighResPhoto(bitmap, state.activeLut, {
+                    intensity: state.intensity,
+                    exposure: state.exposure,
+                    grain: state.grain,
+                    mirror,
+                    aspectRatio: state.aspectRatio,
+                  });
+                } finally {
+                  bitmap.close();
+                }
+              }
+            } catch {
+              // Gracefully fall back to full-resolution video frame (iOS Safari & some desktop webcams)
+            }
+          }
+
+          if (!video || video.readyState < 2 || video.videoWidth === 0) {
+            throw new Error('Kamera belum siap menangkap gambar.');
+          }
+
+          return renderHighResPhoto(video, state.activeLut, {
+            intensity: state.intensity,
+            exposure: state.exposure,
+            grain: state.grain,
+            mirror,
+            aspectRatio: state.aspectRatio,
+          });
+        },
+      }),
+      []
+    );
+
+    // Cleanup interaction timers on unmount
+    useEffect(() => {
+      return () => {
+        if (holdTimerRef.current) window.clearTimeout(holdTimerRef.current);
+        if (focusHideTimerRef.current) window.clearTimeout(focusHideTimerRef.current);
+        if (evHideTimerRef.current) window.clearTimeout(evHideTimerRef.current);
+      };
+    }, []);
+
+    const scheduleEvAutoHide = useCallback(() => {
+      if (evHideTimerRef.current) window.clearTimeout(evHideTimerRef.current);
+      evHideTimerRef.current = window.setTimeout(() => {
+        setShowEvControl(false);
+      }, 3600);
+    }, []);
+
+    const handleFramePointerDown = (e: React.PointerEvent<HTMLDivElement>) => {
+      // Ignore interactions originating from the EV slider panel
+      if ((e.target as HTMLElement).closest('[data-ev-control="true"]')) {
+        return;
+      }
+      if (cameraError && !uploadedSource) return;
+
+      didHoldCompareRef.current = false;
+      if (holdTimerRef.current) window.clearTimeout(holdTimerRef.current);
+
+      holdTimerRef.current = window.setTimeout(() => {
+        didHoldCompareRef.current = true;
+        setIsComparingOriginal(true);
+      }, 220);
+    };
+
+    const handleFramePointerUp = (e: React.PointerEvent<HTMLDivElement>) => {
+      if ((e.target as HTMLElement).closest('[data-ev-control="true"]')) {
+        return;
+      }
+
+      if (holdTimerRef.current) {
+        window.clearTimeout(holdTimerRef.current);
+        holdTimerRef.current = null;
+      }
+
+      if (didHoldCompareRef.current) {
+        setIsComparingOriginal(false);
+        didHoldCompareRef.current = false;
+        return;
+      }
+
+      // Short tap -> Focus reticle + reveal vertical EV slider
+      if (cameraError && !uploadedSource) return;
+      const rect = e.currentTarget.getBoundingClientRect();
+      const xPct = Math.max(8, Math.min(92, ((e.clientX - rect.left) / rect.width) * 100));
+      const yPct = Math.max(8, Math.min(92, ((e.clientY - rect.top) / rect.height) * 100));
+
+      setFocusPoint({ x: xPct, y: yPct, key: Date.now() });
+      setShowEvControl(true);
+      scheduleEvAutoHide();
+
+      // Best-effort hardware focus point constraint on supported mobile browsers
+      const track = streamRef.current?.getVideoTracks()[0];
+      if (track && typeof track.applyConstraints === 'function') {
+        try {
+          const advancedConstraint = [
+            { pointsOfInterest: [{ x: xPct / 100, y: yPct / 100 }] },
+          ] as unknown as MediaTrackConstraintSet[];
+          track.applyConstraints({ advanced: advancedConstraint }).catch(() => {});
+        } catch {
+          // Ignore unsupported hardware focus constraints
+        }
+      }
+
+      if (focusHideTimerRef.current) window.clearTimeout(focusHideTimerRef.current);
+      focusHideTimerRef.current = window.setTimeout(() => {
+        setFocusPoint(null);
+      }, 1300);
+    };
+
+    const handleFramePointerCancel = () => {
+      if (holdTimerRef.current) {
+        window.clearTimeout(holdTimerRef.current);
+        holdTimerRef.current = null;
+      }
+      if (didHoldCompareRef.current) {
+        setIsComparingOriginal(false);
+        didHoldCompareRef.current = false;
+      }
+    };
+
+    const evFormatted = `${exposure >= 0 ? '+' : ''}${exposure.toFixed(1)} EV`;
+    const isMediaReady = Boolean(uploadedSource) || (!isStartingCamera && !cameraError);
+
+    return (
+      <div
+        ref={stageRef}
+        className="relative flex-1 min-h-0 w-full bg-[#09090B] flex items-center justify-center overflow-hidden select-none touch-none"
+      >
+        {/* Hidden native video source element for WebGL texture upload */}
+        <video
+          ref={videoRef}
+          playsInline
+          muted
+          autoPlay
+          className="hidden"
+          aria-hidden="true"
+        />
+
+        {/* Fitted Aspect-Ratio Optical Viewfinder Frame */}
+        <div
+          style={{ width: frameSize.width, height: frameSize.height }}
+          onPointerDown={handleFramePointerDown}
+          onPointerUp={handleFramePointerUp}
+          onPointerLeave={handleFramePointerCancel}
+          onPointerCancel={handleFramePointerCancel}
+          className="relative bg-[#09090B] overflow-hidden ring-1 ring-white/10"
+        >
+          <canvas
+            ref={canvasRef}
+            className={`block w-full h-full transition-opacity duration-200 ${
+              isMediaReady ? 'opacity-100' : 'opacity-0'
+            }`}
+          />
+
+          {/* Rule of Thirds 3x3 Optical Grid */}
+          {showGrid && isMediaReady && (
+            <div className="pointer-events-none absolute inset-0" aria-hidden="true">
+              <div className="absolute left-1/3 top-0 bottom-0 w-px bg-white/28" />
+              <div className="absolute left-2/3 top-0 bottom-0 w-px bg-white/28" />
+              <div className="absolute top-1/3 left-0 right-0 h-px bg-white/28" />
+              <div className="absolute top-2/3 left-0 right-0 h-px bg-white/28" />
+            </div>
+          )}
+
+          {/* Active LUT subtle optical corner readout (bottom-left of viewfinder) */}
+          {isMediaReady && !isComparingOriginal && (
+            <div className="pointer-events-none absolute left-3 bottom-2.5 flex items-center gap-2 font-mono text-[10px] tracking-wider text-white/85 drop-shadow-[0_1px_2px_rgba(0,0,0,0.85)]">
+              <span>{activeLut.code}</span>
+              <span className="opacity-50">·</span>
+              <span className="tabular-nums">{Math.round(intensity * 100)}%</span>
+              {Math.abs(exposure) >= 0.05 && (
+                <>
+                  <span className="opacity-50">·</span>
+                  <span className="tabular-nums">{evFormatted}</span>
+                </>
+              )}
+            </div>
+          )}
+
+          {/* Hold-to-Compare ORIGINAL Indicator */}
+          {isComparingOriginal && (
+            <div className="pointer-events-none absolute top-3 left-1/2 -translate-x-1/2 px-2.5 py-1 bg-[#09090B]/80 border border-white/25 font-mono text-[10px] tracking-[0.14em] text-white uppercase">
+              ORIGINAL
+            </div>
+          )}
+
+          {/* Tap-to-Focus Corner-Bracket Reticle */}
+          {focusPoint && (
+            <div
+              key={focusPoint.key}
+              style={{ left: `${focusPoint.x}%`, top: `${focusPoint.y}%` }}
+              className="pointer-events-none absolute w-14 h-14 animate-focus-reticle"
+              aria-hidden="true"
+            >
+              <span className="absolute top-0 left-0 w-3 h-3 border-t-2 border-l-2 border-white" />
+              <span className="absolute top-0 right-0 w-3 h-3 border-t-2 border-r-2 border-white" />
+              <span className="absolute bottom-0 left-0 w-3 h-3 border-b-2 border-l-2 border-white" />
+              <span className="absolute bottom-0 right-0 w-3 h-3 border-b-2 border-r-2 border-white" />
+              <span className="absolute top-1/2 left-1/2 w-1 h-1 -translate-x-1/2 -translate-y-1/2 bg-white/90" />
+            </div>
+          )}
+
+          {/* Vertical Thin Exposure Compensation Slider */}
+          {isMediaReady && (showEvControl || Math.abs(exposure) >= 0.05) && (
+            <div
+              data-ev-control="true"
+              className="absolute right-2.5 top-1/2 -translate-y-1/2 flex flex-col items-center gap-1.5 py-2 px-1.5 bg-[#09090B]/65 border border-white/15 backdrop-blur-xs"
+            >
+              <SunMedium className="w-3.5 h-3.5 text-white/90" strokeWidth={1.6} />
+              <input
+                type="range"
+                min={-1}
+                max={1}
+                step={0.1}
+                value={exposure}
+                aria-label="Kompensasi Exposure"
+                onChange={(e) => {
+                  onExposureChange(Number.parseFloat(e.target.value));
+                  scheduleEvAutoHide();
+                }}
+                onPointerDown={(e) => e.stopPropagation()}
+                className="kino-ev-slider"
+              />
+              <button
+                type="button"
+                onClick={(e) => {
+                  e.stopPropagation();
+                  onExposureChange(0);
+                  scheduleEvAutoHide();
+                }}
+                title="Reset Exposure ke 0.0 EV"
+                className="font-mono text-[9px] tabular-nums text-white/90 hover:text-white leading-none px-1 py-0.5"
+              >
+                {exposure >= 0 ? `+${exposure.toFixed(1)}` : exposure.toFixed(1)}
+              </button>
+            </div>
+          )}
+
+          {/* 80ms White Mechanical Shutter Flash Overlay */}
+          <div
+            className={`pointer-events-none absolute inset-0 bg-white transition-opacity duration-75 ${
+              isFlashing ? 'opacity-95' : 'opacity-0'
+            }`}
+            aria-hidden="true"
+          />
+
+          {/* Loading State */}
+          {isStartingCamera && !uploadedSource && !cameraError && (
+            <div className="absolute inset-0 flex flex-col items-center justify-center gap-3 px-6 text-center bg-[#09090B]">
+              <div className="w-7 h-7 border border-white/25 border-t-white rounded-full animate-spin" />
+              <p className="font-mono text-[11px] tracking-widest text-white/70 uppercase">
+                Memuat Sensor Kamera...
+              </p>
+            </div>
+          )}
+
+          {/* Camera Permission Denied / Unavailable Fallback */}
+          {cameraError && !uploadedSource && (
+            <div className="absolute inset-0 flex items-center justify-center p-5 bg-[#09090B]">
+              <div className="w-full max-w-sm border border-white/15 bg-[#121215] p-6 text-left">
+                <div className="flex items-center gap-2 text-white mb-2">
+                  <Camera className="w-4 h-4 text-[#DC2626]" strokeWidth={1.75} />
+                  <h2 className="text-sm font-semibold tracking-tight">
+                    Akses Kamera Tidak Aktif
+                  </h2>
+                </div>
+                <p className="text-xs leading-relaxed text-slate-300 mb-5">
+                  {cameraError}
+                </p>
+
+                <div className="flex flex-col gap-2.5">
+                  <button
+                    type="button"
+                    onClick={onRequestUploadPhoto}
+                    className="w-full min-h-[42px] px-4 py-2.5 bg-white text-[#0F172A] text-xs font-semibold flex items-center justify-center gap-2 hover:bg-slate-100 active:scale-[0.99] transition"
+                  >
+                    <ImagePlus className="w-4 h-4" strokeWidth={1.75} />
+                    <span>Edit Foto dari Galeri</span>
+                  </button>
+
+                  <div className="grid grid-cols-2 gap-2">
+                    <button
+                      type="button"
+                      onClick={() => setCameraAttempt((n) => n + 1)}
+                      className="min-h-[40px] px-3 py-2 border border-white/20 text-white text-xs font-medium flex items-center justify-center gap-1.5 hover:bg-white/10 transition"
+                    >
+                      <RotateCcw className="w-3.5 h-3.5" strokeWidth={1.75} />
+                      <span>Coba Lagi</span>
+                    </button>
+                    <button
+                      type="button"
+                      onClick={onEnableCalibrationChart}
+                      className="min-h-[40px] px-3 py-2 border border-white/20 text-slate-200 text-xs font-medium flex items-center justify-center gap-1.5 hover:bg-white/10 transition"
+                    >
+                      <Palette className="w-3.5 h-3.5" strokeWidth={1.75} />
+                      <span>Color Chart</span>
+                    </button>
+                  </div>
+                </div>
+              </div>
+            </div>
+          )}
+        </div>
+      </div>
+    );
+  }
+);
