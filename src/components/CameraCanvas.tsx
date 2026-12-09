@@ -96,8 +96,10 @@ export const CameraCanvas = forwardRef<CameraCanvasHandle, CameraCanvasProps>(
       height: 480,
     });
     const [cameraError, setCameraError] = useState<string | null>(null);
-    const [isStartingCamera, setIsStartingCamera] = useState<boolean>(true);
-    const [cameraAttempt, setCameraAttempt] = useState<number>(0);
+    const [cameraStage, setCameraStage] = useState<
+      'starting' | 'needs_permission' | 'live' | 'denied' | 'error'
+    >('starting');
+    const requestIdRef = useRef<number>(0);
 
     // Interactive viewfinder states
     const [isComparingOriginal, setIsComparingOriginal] = useState<boolean>(false);
@@ -270,12 +272,176 @@ export const CameraCanvas = forwardRef<CameraCanvasHandle, CameraCanvasProps>(
       }
     }, []);
 
-    // Manage getUserMedia live camera stream (paused automatically when editing uploaded photo)
-    useEffect(() => {
-      if (uploadedSource) {
+    // Direct camera request function — can be called synchronously inside onClick to preserve user-gesture token
+    const requestCameraStream = useCallback(
+      async (targetFacingMode: FacingMode, initiatedByUser: boolean) => {
+        const currentReqId = ++requestIdRef.current;
         stopStream();
         setCameraError(null);
-        setIsStartingCamera(false);
+        setCameraStage('starting');
+        onStatusChange({
+          mode: 'loading',
+          width: 0,
+          height: 0,
+          webglVersion: rendererRef.current?.isWebGL2 ? 2 : 1,
+        });
+
+        if (
+          typeof navigator === 'undefined' ||
+          !navigator.mediaDevices ||
+          !navigator.mediaDevices.getUserMedia
+        ) {
+          if (currentReqId !== requestIdRef.current) return;
+          const nonHttpsHint =
+            typeof window !== 'undefined' && !window.isSecureContext
+              ? 'Browser memblokir kamera di alamat HTTP biasa. Buka aplikasi melalui HTTPS agar izin kamera dapat muncul.'
+              : 'Browser ini tidak mendukung akses kamera langsung. Anda tetap dapat mengedit foto dari galeri.';
+          setCameraError(nonHttpsHint);
+          setCameraStage('error');
+          onStatusChange({
+            mode: 'error',
+            width: 0,
+            height: 0,
+            webglVersion: rendererRef.current?.isWebGL2 ? 2 : 1,
+          });
+          return;
+        }
+
+        const constraintAttempts: MediaStreamConstraints[] = [
+          {
+            audio: false,
+            video: {
+              facingMode: { ideal: targetFacingMode },
+              width: { ideal: 3840 },
+              height: { ideal: 2160 },
+            },
+          },
+          {
+            audio: false,
+            video: {
+              facingMode: { ideal: targetFacingMode },
+              width: { ideal: 1920 },
+              height: { ideal: 1080 },
+            },
+          },
+          {
+            audio: false,
+            video: true,
+          },
+        ];
+
+        let stream: MediaStream | null = null;
+        let lastErr: unknown = null;
+        const startedAt = performance.now();
+
+        for (const constraints of constraintAttempts) {
+          try {
+            stream = await navigator.mediaDevices.getUserMedia(constraints);
+            break;
+          } catch (err) {
+            lastErr = err;
+            if (
+              err instanceof DOMException &&
+              (err.name === 'NotAllowedError' ||
+                err.name === 'PermissionDeniedError' ||
+                err.name === 'SecurityError')
+            ) {
+              break;
+            }
+          }
+        }
+
+        if (currentReqId !== requestIdRef.current) {
+          stream?.getTracks().forEach((t) => t.stop());
+          return;
+        }
+
+        if (!stream) {
+          const elapsedMs = performance.now() - startedAt;
+          const isPermissionError =
+            lastErr instanceof DOMException &&
+            (lastErr.name === 'NotAllowedError' ||
+              lastErr.name === 'PermissionDeniedError' ||
+              lastErr.name === 'SecurityError');
+
+          if (isPermissionError) {
+            if (!initiatedByUser) {
+              // Browser blocked auto-prompt without tap — show welcoming permission prompt CTA
+              setCameraStage('needs_permission');
+              setCameraError(
+                'Ketuk tombol di bawah untuk memunculkan permintaan izin kamera dari browser Anda.'
+              );
+            } else {
+              setCameraStage('denied');
+              setCameraError(
+                elapsedMs < 250
+                  ? 'Izin kamera saat ini diblokir oleh pengaturan browser atau halaman ini. Ketuk ikon gembok / kamera di bilah alamat browser, pilih "Izinkan Kamera", lalu ketuk tombol di bawah.'
+                  : 'Izin kamera ditolak. Ketuk "Izinkan & Buka Kamera" untuk meminta ulang, atau edit foto dari galeri.'
+              );
+            }
+          } else if (
+            lastErr instanceof DOMException &&
+            (lastErr.name === 'NotFoundError' || lastErr.name === 'DevicesNotFoundError')
+          ) {
+            setCameraStage('error');
+            setCameraError(
+              'Perangkat kamera tidak ditemukan. Anda tetap dapat menerapkan 3D LUT pada foto dari galeri.'
+            );
+          } else if (lastErr instanceof DOMException && lastErr.name === 'NotReadableError') {
+            setCameraStage('error');
+            setCameraError(
+              'Kamera sedang digunakan oleh aplikasi lain. Tutup aplikasi tersebut lalu coba lagi.'
+            );
+          } else {
+            setCameraStage('needs_permission');
+            setCameraError(
+              'Ketuk tombol di bawah untuk mengizinkan dan membuka kamera.'
+            );
+          }
+
+          onStatusChange({
+            mode: 'error',
+            width: 0,
+            height: 0,
+            webglVersion: rendererRef.current?.isWebGL2 ? 2 : 1,
+          });
+          return;
+        }
+
+        streamRef.current = stream;
+        const video = videoRef.current;
+        if (!video) return;
+        video.srcObject = stream;
+
+        const finishStart = () => {
+          if (currentReqId !== requestIdRef.current) return;
+          video.play().catch(() => {});
+          setCameraStage('live');
+          setCameraError(null);
+          onStatusChange({
+            mode: 'live',
+            width: video.videoWidth,
+            height: video.videoHeight,
+            webglVersion: rendererRef.current?.isWebGL2 ? 2 : 1,
+          });
+        };
+
+        if (video.readyState >= 1 && video.videoWidth > 0) {
+          finishStart();
+        } else {
+          video.onloadedmetadata = finishStart;
+        }
+      },
+      [stopStream, onStatusChange]
+    );
+
+    // Manage getUserMedia lifecycle + listen for live permission state changes
+    useEffect(() => {
+      if (uploadedSource) {
+        requestIdRef.current += 1;
+        stopStream();
+        setCameraError(null);
+        setCameraStage('live');
         const w =
           uploadedSource instanceof HTMLImageElement
             ? uploadedSource.naturalWidth || uploadedSource.width
@@ -293,146 +459,69 @@ export const CameraCanvas = forwardRef<CameraCanvasHandle, CameraCanvasProps>(
         return;
       }
 
-      let cancelled = false;
-      setIsStartingCamera(true);
-      setCameraError(null);
-      onStatusChange({
-        mode: 'loading',
-        width: 0,
-        height: 0,
-        webglVersion: rendererRef.current?.isWebGL2 ? 2 : 1,
-      });
+      let active = true;
+      let permStatus: PermissionStatus | null = null;
 
-      const startCamera = async () => {
-        stopStream();
-
+      const initCameraWithPermissionCheck = async () => {
         if (
-          typeof navigator === 'undefined' ||
-          !navigator.mediaDevices ||
-          !navigator.mediaDevices.getUserMedia
+          typeof navigator !== 'undefined' &&
+          navigator.permissions &&
+          typeof navigator.permissions.query === 'function'
         ) {
-          if (!cancelled) {
-            setIsStartingCamera(false);
-            setCameraError(
-              'Akses kamera tidak tersedia di browser atau konteks non-HTTPS ini. Anda dapat mengedit foto langsung dari galeri.'
-            );
-            onStatusChange({
-              mode: 'error',
-              width: 0,
-              height: 0,
-              webglVersion: rendererRef.current?.isWebGL2 ? 2 : 1,
-            });
-          }
-          return;
-        }
-
-        const constraintAttempts: MediaStreamConstraints[] = [
-          {
-            audio: false,
-            video: {
-              facingMode: { ideal: facingMode },
-              width: { ideal: 3840 },
-              height: { ideal: 2160 },
-            },
-          },
-          {
-            audio: false,
-            video: {
-              facingMode,
-              width: { ideal: 1920 },
-              height: { ideal: 1080 },
-            },
-          },
-          {
-            audio: false,
-            video: true,
-          },
-        ];
-
-        let stream: MediaStream | null = null;
-        let lastErr: unknown = null;
-
-        for (const constraints of constraintAttempts) {
           try {
-            stream = await navigator.mediaDevices.getUserMedia(constraints);
-            break;
-          } catch (err) {
-            lastErr = err;
-            // If user explicitly denied permission, do not retry looser constraints
-            if (err instanceof DOMException && err.name === 'NotAllowedError') {
-              break;
+            permStatus = await navigator.permissions.query({
+              name: 'camera' as PermissionName,
+            });
+            if (!active) return;
+
+            permStatus.onchange = () => {
+              if (!active || renderStateRef.current.uploadedSource) return;
+              if (permStatus?.state === 'granted') {
+                requestCameraStream(renderStateRef.current.facingMode, false);
+              }
+            };
+
+            if (permStatus.state === 'denied') {
+              setCameraStage('denied');
+              setCameraError(
+                'Izin kamera sedang diblokir di browser. Ketuk ikon gembok / kamera di bilah alamat untuk memilih "Izinkan", atau ketuk tombol di bawah untuk meminta ulang.'
+              );
+              onStatusChange({
+                mode: 'error',
+                width: 0,
+                height: 0,
+                webglVersion: rendererRef.current?.isWebGL2 ? 2 : 1,
+              });
+              return;
             }
+          } catch {
+            // Safari / Firefox may not support permissions.query({ name: 'camera' }) — fall through to direct request
           }
         }
 
-        if (cancelled) {
-          stream?.getTracks().forEach((t) => t.stop());
-          return;
-        }
-
-        if (!stream) {
-          setIsStartingCamera(false);
-          let message = 'Kamera tidak dapat diakses. Gunakan foto dari galeri untuk menerapkan LUT.';
-          if (lastErr instanceof DOMException) {
-            if (lastErr.name === 'NotAllowedError' || lastErr.name === 'PermissionDeniedError') {
-              message =
-                'Izin kamera ditolak. Aktifkan izin kamera pada pengaturan browser atau edit foto langsung dari galeri.';
-            } else if (lastErr.name === 'NotFoundError' || lastErr.name === 'DevicesNotFoundError') {
-              message =
-                'Perangkat kamera tidak ditemukan. Anda tetap dapat menerapkan 3D LUT pada foto dari galeri.';
-            } else if (lastErr.name === 'NotReadableError') {
-              message =
-                'Kamera sedang digunakan oleh aplikasi lain. Tutup aplikasi tersebut lalu coba lagi.';
-            }
-          }
-          setCameraError(message);
-          onStatusChange({
-            mode: 'error',
-            width: 0,
-            height: 0,
-            webglVersion: rendererRef.current?.isWebGL2 ? 2 : 1,
-          });
-          return;
-        }
-
-        streamRef.current = stream;
-        const video = videoRef.current;
-        if (!video) return;
-        video.srcObject = stream;
-
-        const handleLoadedMetadata = () => {
-          if (cancelled) return;
-          video.play().catch(() => {});
-          setIsStartingCamera(false);
-          onStatusChange({
-            mode: 'live',
-            width: video.videoWidth,
-            height: video.videoHeight,
-            webglVersion: rendererRef.current?.isWebGL2 ? 2 : 1,
-          });
-        };
-
-        if (video.readyState >= 1 && video.videoWidth > 0) {
-          handleLoadedMetadata();
-        } else {
-          video.onloadedmetadata = handleLoadedMetadata;
+        if (active) {
+          requestCameraStream(facingMode, false);
         }
       };
 
-      startCamera();
+      initCameraWithPermissionCheck();
 
       return () => {
-        cancelled = true;
+        active = false;
+        requestIdRef.current += 1;
+        if (permStatus) {
+          permStatus.onchange = null;
+        }
         stopStream();
       };
-    }, [facingMode, uploadedSource, isCalibrationMode, cameraAttempt, stopStream, onStatusChange]);
+    }, [facingMode, uploadedSource, isCalibrationMode, requestCameraStream, stopStream, onStatusChange]);
 
     // Imperative photo capture pipeline (ImageCapture.takePhoto() -> video full-res fallback -> uploaded image)
     useImperativeHandle(
       ref,
       () => ({
         retryCamera: () => {
-          setCameraAttempt((n) => n + 1);
+          requestCameraStream(renderStateRef.current.facingMode, true);
         },
         capturePhoto: async () => {
           const state = renderStateRef.current;
@@ -581,7 +670,7 @@ export const CameraCanvas = forwardRef<CameraCanvasHandle, CameraCanvasProps>(
     };
 
     const evFormatted = `${exposure >= 0 ? '+' : ''}${exposure.toFixed(1)} EV`;
-    const isMediaReady = Boolean(uploadedSource) || (!isStartingCamera && !cameraError);
+    const isMediaReady = Boolean(uploadedSource) || cameraStage === 'live';
 
     return (
       <div
@@ -707,61 +796,78 @@ export const CameraCanvas = forwardRef<CameraCanvasHandle, CameraCanvasProps>(
           />
 
           {/* Loading State */}
-          {isStartingCamera && !uploadedSource && !cameraError && (
+          {cameraStage === 'starting' && !uploadedSource && (
             <div className="absolute inset-0 flex flex-col items-center justify-center gap-3 px-6 text-center bg-[#09090B]">
               <div className="w-7 h-7 border border-white/25 border-t-white rounded-full animate-spin" />
               <p className="font-mono text-[11px] tracking-widest text-white/70 uppercase">
-                Memuat Sensor Kamera...
+                Meminta Izin & Memuat Kamera...
               </p>
             </div>
           )}
 
-          {/* Camera Permission Denied / Unavailable Fallback */}
-          {cameraError && !uploadedSource && (
-            <div className="absolute inset-0 flex items-center justify-center p-5 bg-[#09090B]">
-              <div className="w-full max-w-sm border border-white/15 bg-[#121215] p-6 text-left">
-                <div className="flex items-center gap-2 text-white mb-2">
-                  <Camera className="w-4 h-4 text-[#DC2626]" strokeWidth={1.75} />
-                  <h2 className="text-sm font-semibold tracking-tight">
-                    Akses Kamera Tidak Aktif
-                  </h2>
-                </div>
-                <p className="text-xs leading-relaxed text-slate-300 mb-5">
-                  {cameraError}
-                </p>
+          {/* Camera Permission Request / Denied / Unavailable Fallback */}
+          {!uploadedSource &&
+            (cameraStage === 'needs_permission' ||
+              cameraStage === 'denied' ||
+              cameraStage === 'error') && (
+              <div
+                onPointerDown={(e) => e.stopPropagation()}
+                onPointerUp={(e) => e.stopPropagation()}
+                className="absolute inset-0 flex items-center justify-center p-5 bg-[#09090B]"
+              >
+                <div className="w-full max-w-sm border border-white/15 bg-[#121215] p-6 text-left">
+                  <div className="flex items-center gap-2 text-white mb-2">
+                    <Camera className="w-4 h-4 text-[#DC2626]" strokeWidth={1.75} />
+                    <h2 className="text-sm font-semibold tracking-tight">
+                      {cameraStage === 'needs_permission'
+                        ? 'Izinkan Akses Kamera'
+                        : cameraStage === 'denied'
+                          ? 'Izin Kamera Diperlukan'
+                          : 'Kamera Tidak Tersedia'}
+                    </h2>
+                  </div>
+                  <p className="text-xs leading-relaxed text-slate-300 mb-5">
+                    {cameraError ||
+                      'KINO memerlukan izin kamera untuk menampilkan preview 3D LUT secara real-time.'}
+                  </p>
 
-                <div className="flex flex-col gap-2.5">
-                  <button
-                    type="button"
-                    onClick={onRequestUploadPhoto}
-                    className="w-full min-h-[42px] px-4 py-2.5 bg-white text-[#0F172A] text-xs font-semibold flex items-center justify-center gap-2 hover:bg-slate-100 active:scale-[0.99] transition"
-                  >
-                    <ImagePlus className="w-4 h-4" strokeWidth={1.75} />
-                    <span>Edit Foto dari Galeri</span>
-                  </button>
-
-                  <div className="grid grid-cols-2 gap-2">
+                  <div className="flex flex-col gap-2.5">
+                    {/* Direct synchronous onClick call to getUserMedia preserves mobile user-gesture activation */}
                     <button
                       type="button"
-                      onClick={() => setCameraAttempt((n) => n + 1)}
-                      className="min-h-[40px] px-3 py-2 border border-white/20 text-white text-xs font-medium flex items-center justify-center gap-1.5 hover:bg-white/10 transition"
+                      onClick={() => requestCameraStream(facingMode, true)}
+                      className="w-full min-h-[44px] px-4 py-2.5 bg-white text-[#0F172A] text-xs font-semibold flex items-center justify-center gap-2 hover:bg-slate-100 active:scale-[0.99] transition"
                     >
-                      <RotateCcw className="w-3.5 h-3.5" strokeWidth={1.75} />
-                      <span>Coba Lagi</span>
+                      {cameraStage === 'denied' ? (
+                        <RotateCcw className="w-4 h-4 text-[#DC2626]" strokeWidth={1.75} />
+                      ) : (
+                        <Camera className="w-4 h-4 text-[#DC2626]" strokeWidth={1.75} />
+                      )}
+                      <span>Izinkan & Buka Kamera</span>
                     </button>
-                    <button
-                      type="button"
-                      onClick={onEnableCalibrationChart}
-                      className="min-h-[40px] px-3 py-2 border border-white/20 text-slate-200 text-xs font-medium flex items-center justify-center gap-1.5 hover:bg-white/10 transition"
-                    >
-                      <Palette className="w-3.5 h-3.5" strokeWidth={1.75} />
-                      <span>Color Chart</span>
-                    </button>
+
+                    <div className="grid grid-cols-2 gap-2">
+                      <button
+                        type="button"
+                        onClick={onRequestUploadPhoto}
+                        className="min-h-[40px] px-3 py-2 border border-white/20 text-white text-xs font-medium flex items-center justify-center gap-1.5 hover:bg-white/10 transition"
+                      >
+                        <ImagePlus className="w-3.5 h-3.5" strokeWidth={1.75} />
+                        <span>Dari Galeri</span>
+                      </button>
+                      <button
+                        type="button"
+                        onClick={onEnableCalibrationChart}
+                        className="min-h-[40px] px-3 py-2 border border-white/20 text-slate-200 text-xs font-medium flex items-center justify-center gap-1.5 hover:bg-white/10 transition"
+                      >
+                        <Palette className="w-3.5 h-3.5" strokeWidth={1.75} />
+                        <span>Color Chart</span>
+                      </button>
+                    </div>
                   </div>
                 </div>
               </div>
-            </div>
-          )}
+            )}
         </div>
       </div>
     );

@@ -47,6 +47,11 @@ export const PhotoPreviewModal: React.FC<PhotoPreviewModalProps> = ({
 
   if (!activePhoto) return null;
 
+  const isIOS =
+    typeof navigator !== 'undefined' &&
+    (/iPad|iPhone|iPod/.test(navigator.userAgent) ||
+      (navigator.platform === 'MacIntel' && navigator.maxTouchPoints > 1));
+
   const canUseWebShare = (() => {
     if (
       typeof navigator === 'undefined' ||
@@ -73,9 +78,20 @@ export const PhotoPreviewModal: React.FC<PhotoPreviewModalProps> = ({
     document.body.appendChild(link);
     link.click();
     document.body.removeChild(link);
+    return filename;
   };
 
-  const handleSaveToGallery = async () => {
+  const handleDownloadNow = () => {
+    try {
+      const filename = triggerDownload(activePhoto);
+      setJustSaved(true);
+      onNotify(`Foto diunduh ke galeri (${filename})`, 'success');
+    } catch {
+      onNotify('Gagal mengunduh foto ke perangkat.', 'error');
+    }
+  };
+
+  const handleShareToGallery = async () => {
     setIsSaving(true);
     const filename = buildFilename(activePhoto);
 
@@ -88,7 +104,12 @@ export const PhotoPreviewModal: React.FC<PhotoPreviewModalProps> = ({
             title: 'KINO Photo',
           });
           setJustSaved(true);
-          onNotify('Menu simpan perangkat dibuka — pilih "Save Image" ke galeri.', 'success');
+          onNotify(
+            isIOS
+              ? 'Menu simpan dibuka — pilih "Save Image" ke Apple Photos.'
+              : 'Foto siap dibagikan atau disimpan.',
+            'success'
+          );
           return;
         } catch (err) {
           // If user dismissed iOS/Android share sheet, do not force fallback download
@@ -202,38 +223,80 @@ export const PhotoPreviewModal: React.FC<PhotoPreviewModalProps> = ({
           </div>
 
           {/* Primary & Secondary Actions */}
-          <div className="flex items-center gap-2.5">
+          <div className="flex items-center gap-2">
             <button
               type="button"
               onClick={onClose}
-              className="h-11 px-4 border border-[#E2E8F0] bg-white hover:bg-[#F8FAFC] text-xs font-medium text-[#0F172A] transition whitespace-nowrap"
+              className="h-11 px-3.5 border border-[#E2E8F0] bg-white hover:bg-[#F8FAFC] text-xs font-medium text-[#0F172A] transition whitespace-nowrap shrink-0"
             >
               Ambil Lagi
             </button>
 
-            <button
-              type="button"
-              onClick={handleSaveToGallery}
-              disabled={isSaving}
-              className="h-11 flex-1 px-4 bg-[#0F172A] hover:bg-slate-800 active:scale-[0.99] text-white text-xs font-semibold flex items-center justify-center gap-2 transition disabled:opacity-60"
-            >
-              {justSaved ? (
-                <>
-                  <Check className="w-4 h-4 text-[#FCA5A5]" strokeWidth={2} />
-                  <span>Tersimpan — Simpan Lagi</span>
-                </>
-              ) : canUseWebShare ? (
-                <>
-                  <Share2 className="w-4 h-4" strokeWidth={1.75} />
-                  <span>Simpan ke Galeri</span>
-                </>
-              ) : (
-                <>
+            {isIOS && canUseWebShare ? (
+              <>
+                <button
+                  type="button"
+                  onClick={handleShareToGallery}
+                  disabled={isSaving}
+                  className="h-11 flex-1 px-4 bg-[#0F172A] hover:bg-slate-800 active:scale-[0.99] text-white text-xs font-semibold flex items-center justify-center gap-2 transition disabled:opacity-60 whitespace-nowrap"
+                >
+                  {justSaved ? (
+                    <>
+                      <Check className="w-4 h-4 text-[#FCA5A5]" strokeWidth={2} />
+                      <span>Tersimpan — Simpan Lagi</span>
+                    </>
+                  ) : (
+                    <>
+                      <Share2 className="w-4 h-4" strokeWidth={1.75} />
+                      <span>Simpan ke Galeri</span>
+                    </>
+                  )}
+                </button>
+                <button
+                  type="button"
+                  onClick={handleDownloadNow}
+                  title="Download file JPEG langsung"
+                  aria-label="Download Sekarang"
+                  className="h-11 px-3 border border-[#E2E8F0] bg-white hover:bg-[#F8FAFC] active:scale-[0.98] text-[#0F172A] flex items-center justify-center transition shrink-0"
+                >
                   <Download className="w-4 h-4" strokeWidth={1.75} />
-                  <span>Simpan ke Galeri (JPEG)</span>
-                </>
-              )}
-            </button>
+                </button>
+              </>
+            ) : (
+              <>
+                <button
+                  type="button"
+                  onClick={handleDownloadNow}
+                  className="h-11 flex-1 px-4 bg-[#0F172A] hover:bg-slate-800 active:scale-[0.99] text-white text-xs font-semibold flex items-center justify-center gap-2 transition whitespace-nowrap"
+                >
+                  {justSaved ? (
+                    <>
+                      <Check className="w-4 h-4 text-[#FCA5A5]" strokeWidth={2} />
+                      <span>Terunduh — Download Lagi</span>
+                    </>
+                  ) : (
+                    <>
+                      <Download className="w-4 h-4" strokeWidth={1.75} />
+                      <span>Download Sekarang</span>
+                    </>
+                  )}
+                </button>
+
+                {canUseWebShare && (
+                  <button
+                    type="button"
+                    onClick={handleShareToGallery}
+                    disabled={isSaving}
+                    title="Bagikan foto"
+                    aria-label="Bagikan foto"
+                    className="h-11 px-3.5 border border-[#E2E8F0] bg-white hover:bg-[#F8FAFC] active:scale-[0.98] text-xs font-medium text-[#0F172A] flex items-center justify-center gap-1.5 transition shrink-0 disabled:opacity-60 whitespace-nowrap"
+                  >
+                    <Share2 className="w-4 h-4" strokeWidth={1.75} />
+                    <span className="hidden xs:inline sm:inline">Bagikan</span>
+                  </button>
+                )}
+              </>
+            )}
           </div>
         </div>
       </div>
