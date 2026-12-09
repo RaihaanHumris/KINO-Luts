@@ -6,10 +6,28 @@ export const PWAInstallButton: React.FC = () => {
   const { isInstallable, isInstalled, isIOS, isAndroid, install } = usePWAInstall();
   const isOnline = useOnlineStatus();
   const [showGuide, setShowGuide] = useState(false);
+  const [isPrompting, setIsPrompting] = useState(false);
+
+  const runInstall = async () => {
+    setIsPrompting(true);
+    window.dispatchEvent(new CustomEvent('kino:pwa-installing', { detail: true }));
+    try {
+      const accepted = await install();
+      if (accepted) {
+        setShowGuide(false);
+      }
+    } finally {
+      window.setTimeout(() => {
+        window.dispatchEvent(new CustomEvent('kino:pwa-installing', { detail: false }));
+        setIsPrompting(false);
+      }, 1500);
+    }
+  };
 
   const handleClick = async () => {
+    if (isPrompting) return;
     if (isInstallable) {
-      await install();
+      await runInstall();
       return;
     }
     setShowGuide(true);
@@ -32,9 +50,10 @@ export const PWAInstallButton: React.FC = () => {
         <button
           type="button"
           onClick={handleClick}
+          disabled={isPrompting}
           title="Instal KINO ke Layar Utama (PWA)"
           aria-label="Instal aplikasi KINO ke Layar Utama"
-          className={`h-9 px-2 sm:px-2.5 border transition flex items-center gap-1.5 text-[11px] font-semibold whitespace-nowrap shrink-0 active:scale-[0.97] ${
+          className={`h-9 px-2 sm:px-2.5 border transition flex items-center gap-1.5 text-[11px] font-semibold whitespace-nowrap shrink-0 active:scale-[0.97] disabled:opacity-70 ${
             isInstallable
               ? 'border-[#0F172A] bg-[#0F172A] text-white hover:bg-slate-800'
               : 'border-[#0F172A] bg-white text-[#0F172A] hover:bg-[#F8FAFC]'
@@ -44,7 +63,7 @@ export const PWAInstallButton: React.FC = () => {
             className={`w-3.5 h-3.5 ${isInstallable ? 'text-[#FCA5A5]' : 'text-[#DC2626]'}`}
             strokeWidth={1.9}
           />
-          <span>Install</span>
+          <span>{isPrompting ? 'Memasang...' : 'Install'}</span>
         </button>
       )}
 
@@ -90,14 +109,12 @@ export const PWAInstallButton: React.FC = () => {
               {isInstallable ? (
                 <button
                   type="button"
-                  onClick={async () => {
-                    const accepted = await install();
-                    if (accepted) setShowGuide(false);
-                  }}
-                  className="w-full h-11 bg-[#0F172A] hover:bg-slate-800 text-white text-xs font-semibold flex items-center justify-center gap-2 transition"
+                  disabled={isPrompting}
+                  onClick={runInstall}
+                  className="w-full h-11 bg-[#0F172A] hover:bg-slate-800 disabled:opacity-70 text-white text-xs font-semibold flex items-center justify-center gap-2 transition"
                 >
                   <Download className="w-4 h-4 text-[#FCA5A5]" strokeWidth={1.8} />
-                  <span>Instal KINO Sekarang</span>
+                  <span>{isPrompting ? 'Memasang...' : 'Instal KINO Sekarang'}</span>
                 </button>
               ) : isIOS ? (
                 <ol className="flex flex-col gap-2.5 border border-[#E2E8F0] bg-[#F8FAFC] p-3 leading-relaxed">

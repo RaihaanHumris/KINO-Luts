@@ -427,7 +427,11 @@ export class WebGLLutRenderer {
     this.activeLutId = cacheKey;
   }
 
-  public renderFrame(source: ImageSource, params: RenderParams): void {
+  public renderFrame(
+    source: ImageSource,
+    params: RenderParams,
+    skipImageUpload = false
+  ): void {
     const { width: srcW, height: srcH } = getSourceDimensions(source);
     if (srcW === 0 || srcH === 0) return;
 
@@ -435,11 +439,13 @@ export class WebGLLutRenderer {
     gl.viewport(0, 0, this.canvas.width, this.canvas.height);
     gl.useProgram(this.program);
 
-    // Upload current video/image frame
+    // Upload current video/image frame only when new frame or new image arrives
     gl.activeTexture(gl.TEXTURE0);
     gl.bindTexture(gl.TEXTURE_2D, this.imageTexture);
-    gl.pixelStorei(gl.UNPACK_FLIP_Y_WEBGL, 0);
-    gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA, gl.RGBA, gl.UNSIGNED_BYTE, source);
+    if (!skipImageUpload) {
+      gl.pixelStorei(gl.UNPACK_FLIP_Y_WEBGL, 0);
+      gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA, gl.RGBA, gl.UNSIGNED_BYTE, source);
+    }
 
     // Bind LUT texture on unit 1
     gl.activeTexture(gl.TEXTURE1);

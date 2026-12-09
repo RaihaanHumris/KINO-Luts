@@ -186,7 +186,7 @@ export const CameraCanvas = forwardRef<CameraCanvasHandle, CameraCanvasProps>(
       return () => observer.disconnect();
     }, [updateFrameLayout]);
 
-    // Sync WebGL backing store pixel size with DPR (capped at 2 for 60fps on high-DPI phones)
+    // Sync WebGL backing store pixel size at full sharpness (up to 2x Retina DPR)
     useEffect(() => {
       const canvas = canvasRef.current;
       if (!canvas) return;
@@ -199,7 +199,7 @@ export const CameraCanvas = forwardRef<CameraCanvasHandle, CameraCanvasProps>(
       }
     }, [frameSize]);
 
-    // Initialize WebGL renderer once and run 60fps loop
+    // Initialize WebGL renderer once and run zero-waste frame-deduped render loop
     useEffect(() => {
       const canvas = canvasRef.current;
       if (!canvas) return;
@@ -218,44 +218,114 @@ export const CameraCanvas = forwardRef<CameraCanvasHandle, CameraCanvasProps>(
 
       let rafId = 0;
       const startTime = performance.now();
+      let isPausedForSystem = document.hidden;
+      let lastVideoTime = -1;
+      let lastUploadedStaticSource: ImageSource | null = null;
+      let lastRenderSig = '';
+      let lastGrainTick = 0;
+
+      const handleVisibilityChange = () => {
+        isPausedForSystem = document.hidden;
+        if (!isPausedForSystem) {
+          lastRenderSig = '';
+        }
+      };
+
+      const handleInstallBusy = (e: Event) => {
+        const busy = Boolean((e as CustomEvent<boolean>).detail);
+        isPausedForSystem = busy || document.hidden;
+        if (!isPausedForSystem) {
+          lastRenderSig = '';
+        }
+      };
+
+      document.addEventListener('visibilitychange', handleVisibilityChange);
+      window.addEventListener('kino:pwa-installing', handleInstallBusy);
 
       const tick = (now: number) => {
+        rafId = window.requestAnimationFrame(tick);
+        if (isPausedForSystem) return;
+
         const state = renderStateRef.current;
         const activeRenderer = rendererRef.current;
-        if (activeRenderer) {
-          let source: ImageSource | null = null;
-          let mirror = false;
+        if (!activeRenderer) return;
 
-          if (state.uploadedSource) {
-            source = state.uploadedSource;
-            mirror = false;
-          } else {
-            const video = videoRef.current;
-            if (video && video.readyState >= 2 && video.videoWidth > 0) {
-              source = video;
-              mirror = state.facingMode === 'user';
-            }
+        let source: ImageSource | null = null;
+        let mirror = false;
+        let isStaticSource = false;
+
+        if (state.uploadedSource) {
+          source = state.uploadedSource;
+          mirror = false;
+          isStaticSource = true;
+        } else {
+          const video = videoRef.current;
+          if (video && video.readyState >= 2 && video.videoWidth > 0) {
+            source = video;
+            mirror = state.facingMode === 'user';
           }
+        }
 
-          if (source) {
-            activeRenderer.uploadLut(state.activeLut);
-            activeRenderer.renderFrame(source, {
-              intensity: state.isComparingOriginal ? 0 : state.intensity,
+        if (!source) return;
+
+        const effectiveIntensity = state.isComparingOriginal ? 0 : state.intensity;
+        const renderSig = `${state.activeLut.id}:${state.activeLut.revision ?? 0}:${effectiveIntensity.toFixed(3)}:${state.exposure.toFixed(2)}:${state.grain}:${mirror ? 1 : 0}:${state.aspectRatio}:${canvas.width}x${canvas.height}`;
+        const paramsChanged = renderSig !== lastRenderSig;
+
+        if (isStaticSource) {
+          const sourceChanged = source !== lastUploadedStaticSource;
+          const grainAnimateDue = state.grain !== 'OFF' && now - lastGrainTick >= 55;
+          if (!sourceChanged && !paramsChanged && !grainAnimateDue) {
+            return;
+          }
+          activeRenderer.uploadLut(state.activeLut);
+          activeRenderer.renderFrame(
+            source,
+            {
+              intensity: effectiveIntensity,
               exposure: state.exposure,
               grain: state.grain,
               mirror,
               aspectRatio: state.aspectRatio,
               time: ((now - startTime) * 0.001) % 1000,
-            });
+            },
+            !sourceChanged
+          );
+          lastUploadedStaticSource = source;
+          lastRenderSig = renderSig;
+          if (grainAnimateDue) lastGrainTick = now;
+        } else {
+          const video = source as HTMLVideoElement;
+          const videoFrameChanged = video.currentTime !== lastVideoTime;
+          if (!videoFrameChanged && !paramsChanged) {
+            // Skip redundant GPU uploads on 90Hz/120Hz Android screens when camera is 30fps
+            return;
           }
+          activeRenderer.uploadLut(state.activeLut);
+          activeRenderer.renderFrame(
+            video,
+            {
+              intensity: effectiveIntensity,
+              exposure: state.exposure,
+              grain: state.grain,
+              mirror,
+              aspectRatio: state.aspectRatio,
+              time: ((now - startTime) * 0.001) % 1000,
+            },
+            !videoFrameChanged
+          );
+          lastVideoTime = video.currentTime;
+          lastUploadedStaticSource = null;
+          lastRenderSig = renderSig;
         }
-        rafId = window.requestAnimationFrame(tick);
       };
 
       rafId = window.requestAnimationFrame(tick);
 
       return () => {
         window.cancelAnimationFrame(rafId);
+        document.removeEventListener('visibilitychange', handleVisibilityChange);
+        window.removeEventListener('kino:pwa-installing', handleInstallBusy);
         renderer?.dispose();
         rendererRef.current = null;
       };
