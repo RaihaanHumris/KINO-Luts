@@ -12,6 +12,7 @@ interface TopBarProps {
   onToggleGrid: () => void;
   onUploadPhotoClick: () => void;
   isPhotoMode: boolean;
+  isRecording: boolean;
   onReturnToCamera: () => void;
 }
 
@@ -44,6 +45,7 @@ export const TopBar: React.FC<TopBarProps> = ({
   onToggleGrid,
   onUploadPhotoClick,
   isPhotoMode,
+  isRecording,
   onReturnToCamera,
 }) => {
   const resolutionLabel = formatResolutionReadout(cameraStatus);
@@ -93,10 +95,15 @@ export const TopBar: React.FC<TopBarProps> = ({
         {/* Aspect Ratio Cycle */}
         <button
           type="button"
+          disabled={isRecording}
           onClick={onCycleAspectRatio}
-          title={`Rasio Aspek: ${aspectRatio} (klik untuk ganti)`}
+          title={
+            isRecording
+              ? 'Rasio aspek terkunci saat merekam video'
+              : `Rasio Aspek: ${aspectRatio} (klik untuk ganti)`
+          }
           aria-label={`Ubah rasio aspek, saat ini ${aspectRatio}`}
-          className="h-9 min-w-[44px] px-2.5 border border-[#E2E8F0] bg-white hover:bg-[#F8FAFC] active:scale-[0.98] transition font-mono text-[11px] font-medium tabular-nums text-[#0F172A] flex items-center justify-center whitespace-nowrap shrink-0"
+          className="h-9 min-w-[44px] px-2.5 border border-[#E2E8F0] bg-white hover:bg-[#F8FAFC] active:scale-[0.98] disabled:opacity-45 disabled:cursor-not-allowed transition font-mono text-[11px] font-medium tabular-nums text-[#0F172A] flex items-center justify-center whitespace-nowrap shrink-0"
         >
           {aspectRatio}
         </button>
@@ -120,10 +127,11 @@ export const TopBar: React.FC<TopBarProps> = ({
         {/* Upload Photo from Gallery */}
         <button
           type="button"
+          disabled={isRecording}
           onClick={onUploadPhotoClick}
-          title="Upload Foto dari Galeri"
+          title={isRecording ? 'Hentikan rekaman sebelum mengunggah foto' : 'Upload Foto dari Galeri'}
           aria-label="Upload Foto dari Galeri"
-          className="h-9 px-2.5 sm:px-3 border border-[#E2E8F0] bg-white text-[#0F172A] hover:bg-[#F8FAFC] active:scale-[0.98] transition flex items-center gap-1.5 text-xs font-medium whitespace-nowrap shrink-0"
+          className="h-9 px-2.5 sm:px-3 border border-[#E2E8F0] bg-white text-[#0F172A] hover:bg-[#F8FAFC] active:scale-[0.98] disabled:opacity-45 disabled:cursor-not-allowed transition flex items-center gap-1.5 text-xs font-medium whitespace-nowrap shrink-0"
         >
           <ImagePlus className="w-4 h-4" strokeWidth={1.6} />
           <span className="hidden sm:inline">Upload Foto</span>

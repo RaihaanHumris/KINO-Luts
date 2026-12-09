@@ -1,6 +1,7 @@
 import React, { useEffect, useState } from 'react';
-import { Check, Download, Share2, Trash2, X } from 'lucide-react';
-import type { CapturedPhoto } from '../lib/types';
+import { Check, Download, Play, Share2, Trash2, X } from 'lucide-react';
+import { formatDuration, type CapturedPhoto } from '../lib/types';
+import { getVideoExtension } from '../lib/videoRecorder';
 
 interface PhotoPreviewModalProps {
   photos: CapturedPhoto[];
@@ -19,7 +20,8 @@ export function buildPhotoFilename(photo: CapturedPhoto): string {
     d.getHours()
   )}${pad(d.getMinutes())}${pad(d.getSeconds())}`;
   const cleanCode = photo.lutCode.replace(/[^A-Z0-9-]/gi, '').toUpperCase() || 'LUT';
-  return `KINO-${cleanCode}-${stamp}.jpg`;
+  const ext = photo.mediaType === 'video' ? getVideoExtension(photo.mimeType) : 'jpg';
+  return `KINO-${cleanCode}-${stamp}.${ext}`;
 }
 
 export const PhotoPreviewModal: React.FC<PhotoPreviewModalProps> = ({
@@ -58,6 +60,9 @@ export const PhotoPreviewModal: React.FC<PhotoPreviewModalProps> = ({
     (/iPad|iPhone|iPod/.test(navigator.userAgent) ||
       (navigator.platform === 'MacIntel' && navigator.maxTouchPoints > 1));
 
+  const isVideo = activePhoto.mediaType === 'video';
+  const mediaLabel = isVideo ? 'video' : 'foto';
+  const fileMime = activePhoto.mimeType || (isVideo ? 'video/mp4' : 'image/jpeg');
   const filename = buildPhotoFilename(activePhoto);
 
   const canUseWebShare = (() => {
@@ -70,7 +75,7 @@ export const PhotoPreviewModal: React.FC<PhotoPreviewModalProps> = ({
     }
     try {
       const testFile = new File([activePhoto.blob], filename, {
-        type: 'image/jpeg',
+        type: fileMime,
       });
       return navigator.canShare({ files: [testFile] });
     } catch {
@@ -91,7 +96,7 @@ export const PhotoPreviewModal: React.FC<PhotoPreviewModalProps> = ({
 
   const handleAnchorDownloadClick = () => {
     setJustSaved(true);
-    onNotify(`Mengunduh foto ke perangkat (${filename})`, 'success');
+    onNotify(`Mengunduh ${mediaLabel} ke perangkat (${filename})`, 'success');
   };
 
   const handleShareToGallery = async () => {
@@ -99,17 +104,19 @@ export const PhotoPreviewModal: React.FC<PhotoPreviewModalProps> = ({
 
     try {
       if (canUseWebShare) {
-        const file = new File([activePhoto.blob], filename, { type: 'image/jpeg' });
+        const file = new File([activePhoto.blob], filename, { type: fileMime });
         try {
           await navigator.share({
             files: [file],
-            title: 'KINO Photo',
+            title: isVideo ? 'KINO Video' : 'KINO Photo',
           });
           setJustSaved(true);
           onNotify(
             isIOS
-              ? 'Menu simpan dibuka — pilih "Save Image" ke Apple Photos.'
-              : 'Foto siap dibagikan atau disimpan.',
+              ? isVideo
+                ? 'Menu simpan dibuka — pilih "Save Video" ke Apple Photos.'
+                : 'Menu simpan dibuka — pilih "Save Image" ke Apple Photos.'
+              : `${isVideo ? 'Video' : 'Foto'} siap dibagikan atau disimpan.`,
             'success'
           );
           return;
@@ -122,9 +129,9 @@ export const PhotoPreviewModal: React.FC<PhotoPreviewModalProps> = ({
 
       triggerDownload(activePhoto);
       setJustSaved(true);
-      onNotify(`Foto diunduh sebagai ${filename}`, 'success');
+      onNotify(`${isVideo ? 'Video' : 'Foto'} diunduh sebagai ${filename}`, 'success');
     } catch {
-      onNotify('Gagal menyimpan foto ke perangkat.', 'error');
+      onNotify(`Gagal menyimpan ${mediaLabel} ke perangkat.`, 'error');
     } finally {
       setIsSaving(false);
     }
@@ -143,7 +150,7 @@ export const PhotoPreviewModal: React.FC<PhotoPreviewModalProps> = ({
       <div className="h-12 shrink-0 bg-optical-grid border-b border-[#E2E8F0] px-4 flex items-center justify-between">
         <div className="flex items-center gap-2.5 min-w-0">
           <span className="text-xs font-semibold tracking-tight text-[#0F172A]">
-            Pratinjau Foto
+            {isVideo ? 'Pratinjau Video' : 'Pratinjau Foto'}
           </span>
           <span className="text-[#CBD5E1]" aria-hidden="true">
             ·
@@ -151,14 +158,24 @@ export const PhotoPreviewModal: React.FC<PhotoPreviewModalProps> = ({
           <span className="font-mono text-[11px] font-medium text-[#DC2626] truncate">
             {activePhoto.lutCode}
           </span>
+          {isVideo && typeof activePhoto.durationSec === 'number' && (
+            <>
+              <span className="text-[#CBD5E1]" aria-hidden="true">
+                ·
+              </span>
+              <span className="font-mono text-[11px] tabular-nums text-[#64748B]">
+                {formatDuration(activePhoto.durationSec)}
+              </span>
+            </>
+          )}
         </div>
 
         <div className="flex items-center gap-1.5 shrink-0">
           <button
             type="button"
             onClick={() => onDeletePhoto(activePhoto.id)}
-            title="Hapus foto ini"
-            aria-label="Hapus foto ini"
+            title={`Hapus ${mediaLabel} ini`}
+            aria-label={`Hapus ${mediaLabel} ini`}
             className="h-9 px-2.5 border border-[#E2E8F0] bg-white hover:border-[#DC2626] hover:text-[#DC2626] flex items-center gap-1.5 text-xs font-medium text-[#64748B] transition whitespace-nowrap"
           >
             <Trash2 className="w-3.5 h-3.5" strokeWidth={1.75} />
@@ -176,14 +193,27 @@ export const PhotoPreviewModal: React.FC<PhotoPreviewModalProps> = ({
         </div>
       </div>
 
-      {/* Center High-Contrast Obsidian Photo Stage */}
+      {/* Center High-Contrast Obsidian Media Stage */}
       <div className="flex-1 min-h-0 bg-[#09090B] flex items-center justify-center p-4 sm:p-6 overflow-hidden">
-        <img
-          src={activePhoto.url}
-          alt={`KINO ${activePhoto.lutCode} (${activePhoto.width}x${activePhoto.height})`}
-          referrerPolicy="no-referrer"
-          className="max-w-full max-h-full object-contain ring-1 ring-white/10"
-        />
+        {isVideo ? (
+          <video
+            key={activePhoto.id}
+            src={activePhoto.url}
+            poster={activePhoto.thumbnailUrl}
+            controls
+            playsInline
+            autoPlay
+            loop
+            className="max-w-full max-h-full object-contain ring-1 ring-white/10"
+          />
+        ) : (
+          <img
+            src={activePhoto.url}
+            alt={`KINO ${activePhoto.lutCode} (${activePhoto.width}x${activePhoto.height})`}
+            referrerPolicy="no-referrer"
+            className="max-w-full max-h-full object-contain ring-1 ring-white/10"
+          />
+        )}
       </div>
 
       {/* Bottom Metadata + Session Strip + Save Action */}
@@ -195,21 +225,32 @@ export const PhotoPreviewModal: React.FC<PhotoPreviewModalProps> = ({
               <div className="flex items-center gap-1.5 overflow-x-auto no-scrollbar min-w-0">
                 {photos.map((photo) => {
                   const isSelected = photo.id === activePhoto.id;
+                  const thumbSrc =
+                    photo.mediaType === 'video' ? photo.thumbnailUrl : photo.url;
                   return (
                     <button
                       key={photo.id}
                       type="button"
                       onClick={() => onSelectPhoto(photo.id)}
-                      className={`relative w-11 h-11 shrink-0 overflow-hidden border transition ${
+                      className={`relative w-11 h-11 shrink-0 overflow-hidden border bg-[#09090B] flex items-center justify-center transition ${
                         isSelected ? 'border-[#DC2626] ring-1 ring-[#DC2626]' : 'border-[#E2E8F0] opacity-70 hover:opacity-100'
                       }`}
                     >
-                      <img
-                        src={photo.url}
-                        alt={photo.lutCode}
-                        referrerPolicy="no-referrer"
-                        className="w-full h-full object-cover"
-                      />
+                      {thumbSrc ? (
+                        <img
+                          src={thumbSrc}
+                          alt={photo.lutCode}
+                          referrerPolicy="no-referrer"
+                          className="w-full h-full object-cover"
+                        />
+                      ) : (
+                        <Play className="w-3.5 h-3.5 text-white fill-white" />
+                      )}
+                      {photo.mediaType === 'video' && (
+                        <span className="absolute top-0.5 left-0.5 w-3.5 h-3.5 bg-[#09090B]/75 flex items-center justify-center">
+                          <Play className="w-2 h-2 text-white fill-white" />
+                        </span>
+                      )}
                     </button>
                   );
                 })}
@@ -243,6 +284,14 @@ export const PhotoPreviewModal: React.FC<PhotoPreviewModalProps> = ({
               <span className="text-[#64748B]">
                 {activePhoto.width} × {activePhoto.height} px
               </span>
+              {isVideo && (
+                <>
+                  <span className="text-[#94A3B8]">·</span>
+                  <span className="text-[#DC2626] uppercase">
+                    {getVideoExtension(fileMime)}
+                  </span>
+                </>
+              )}
             </div>
             <div className="flex items-center gap-2 font-mono text-[11px] tabular-nums text-[#64748B]">
               <span>{activePhoto.aspectRatio}</span>

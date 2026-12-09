@@ -1,5 +1,5 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import { Download, X } from 'lucide-react';
+import { Download, Play, X } from 'lucide-react';
 import { BottomControlDeck } from './components/BottomControlDeck';
 import {
   CameraCanvas,
@@ -30,12 +30,18 @@ import {
   loadCustomLuts,
   saveCustomLut,
 } from './lib/lutStorage';
-import { playShutterSound } from './lib/shutterAudio';
+import {
+  playRecordStartSound,
+  playRecordStopSound,
+  playShutterSound,
+} from './lib/shutterAudio';
 import {
   ASPECT_RATIOS,
+  formatDuration,
   GRAIN_LEVELS,
   type AspectRatio,
   type CapturedPhoto,
+  type CaptureMode,
   type FacingMode,
   type GrainLevel,
   type LutCategory,
@@ -65,6 +71,10 @@ export default function App() {
   const [aspectRatio, setAspectRatio] = useState<AspectRatio>('4:3');
   const [showGrid, setShowGrid] = useState<boolean>(false);
   const [facingMode, setFacingMode] = useState<FacingMode>('environment');
+  const [captureMode, setCaptureMode] = useState<CaptureMode>('photo');
+  const [includeAudio, setIncludeAudio] = useState<boolean>(true);
+  const [isRecording, setIsRecording] = useState<boolean>(false);
+  const [recordingSeconds, setRecordingSeconds] = useState<number>(0);
 
   // Gallery upload / Calibration Chart photo edit state
   const [uploadedSource, setUploadedSource] = useState<
@@ -118,6 +128,19 @@ export default function App() {
       active = false;
     };
   }, []);
+
+  // Update live recording duration timer once per second while recording
+  useEffect(() => {
+    if (!isRecording) {
+      setRecordingSeconds(0);
+      return;
+    }
+    const started = Date.now();
+    const timer = window.setInterval(() => {
+      setRecordingSeconds(Math.floor((Date.now() - started) / 1000));
+    }, 250);
+    return () => window.clearInterval(timer);
+  }, [isRecording]);
 
   // Revoke any remaining object URLs on unmount to keep memory clean
   useEffect(() => {
@@ -235,10 +258,25 @@ export default function App() {
     setExposure(0);
   }, []);
 
+  const handleCaptureModeChange = useCallback(
+    (nextMode: CaptureMode) => {
+      if (isRecording) return;
+      setCaptureMode(nextMode);
+      if (nextMode === 'video' && uploadedSource) {
+        setUploadedSource(null);
+        setIsCalibrationMode(false);
+        setExposure(0);
+        showToast('Kembali ke kamera live untuk mode rekam video.', 'info');
+      }
+    },
+    [isRecording, uploadedSource, showToast]
+  );
+
   const handleEnableCalibrationChart = useCallback(() => {
     const chartCanvas = createCalibrationChartCanvas(1600, 1200);
     setUploadedSource(chartCanvas);
     setIsCalibrationMode(true);
+    setCaptureMode('photo');
     showToast('Mode Color Chart aktif — uji semua 3D LUT secara real-time.', 'info');
   }, [showToast]);
 
@@ -255,6 +293,7 @@ export default function App() {
         URL.revokeObjectURL(objectUrl);
         setUploadedSource(img);
         setIsCalibrationMode(false);
+        setCaptureMode('photo');
         setExposure(0);
         showToast(
           `Foto dimuat (${img.naturalWidth}×${img.naturalHeight}). Tekan shutter untuk simpan hasil LUT.`,
@@ -333,7 +372,7 @@ export default function App() {
     [activeLutId, builtinPresets, showToast]
   );
 
-  // Delete a single captured photo from session gallery
+  // Delete a single captured photo or video from session gallery
   const handleDeletePhoto = useCallback(
     (id: string) => {
       setCapturedPhotos((prev) => {
@@ -343,6 +382,10 @@ export default function App() {
         const target = prev[idx];
         URL.revokeObjectURL(target.url);
         capturedUrlsRef.current.delete(target.url);
+        if (target.thumbnailUrl) {
+          URL.revokeObjectURL(target.thumbnailUrl);
+          capturedUrlsRef.current.delete(target.thumbnailUrl);
+        }
 
         const next = prev.filter((p) => p.id !== id);
         if (next.length === 0) {
@@ -356,27 +399,31 @@ export default function App() {
         }
         return next;
       });
-      showToast('Foto dihapus dari sesi.', 'info');
+      showToast('Media dihapus dari sesi.', 'info');
     },
     [previewPhotoId, quickSavePhotoId, showToast]
   );
 
-  // Clear all captured photos in current session
+  // Clear all captured media in current session
   const handleDeleteAllPhotos = useCallback(() => {
     setCapturedPhotos((prev) => {
       prev.forEach((p) => {
         URL.revokeObjectURL(p.url);
         capturedUrlsRef.current.delete(p.url);
+        if (p.thumbnailUrl) {
+          URL.revokeObjectURL(p.thumbnailUrl);
+          capturedUrlsRef.current.delete(p.thumbnailUrl);
+        }
       });
       return [];
     });
     setPreviewPhotoId(null);
     setQuickSavePhotoId(null);
-    showToast('Semua foto sesi telah dihapus.', 'info');
+    showToast('Semua foto & video sesi telah dihapus.', 'info');
   }, [showToast]);
 
-  // High-Resolution Shutter Capture (80ms white flash + Web Audio shutter sound + Offscreen WebGL export)
-  const handleCapture = useCallback(async () => {
+  // High-Resolution Photo Shutter Capture
+  const handleCapturePhoto = useCallback(async () => {
     if (isCapturing || !cameraRef.current) return;
 
     setIsCapturing(true);
@@ -394,6 +441,8 @@ export default function App() {
 
       const newPhoto: CapturedPhoto = {
         id: `photo-${Date.now()}`,
+        mediaType: 'photo',
+        mimeType: 'image/jpeg',
         blob: result.blob,
         url,
         width: result.width,
@@ -409,7 +458,6 @@ export default function App() {
 
       setCapturedPhotos((prev) => [newPhoto, ...prev]);
 
-      // In Photo Edit mode, open preview modal immediately; in Live Camera mode, show immediate Unduh Sekarang bar
       if (uploadedSource) {
         setPreviewPhotoId(newPhoto.id);
       } else {
@@ -437,6 +485,98 @@ export default function App() {
     uploadedSource,
     showToast,
   ]);
+
+  // Start / Stop Real-Time 3D LUT Video Recording
+  const handleToggleVideoRecord = useCallback(async () => {
+    if (isCapturing || !cameraRef.current) return;
+
+    if (!isRecording) {
+      setIsCapturing(true);
+      setQuickSavePhotoId(null);
+      try {
+        await cameraRef.current.startRecording(includeAudio, () => {
+          showToast('Merekam tanpa audio (izin mikrofon tidak aktif).', 'info');
+        });
+        playRecordStartSound();
+        setIsRecording(true);
+      } catch (err) {
+        showToast(
+          err instanceof Error ? err.message : 'Gagal memulai perekaman video.',
+          'error'
+        );
+      } finally {
+        setIsCapturing(false);
+      }
+      return;
+    }
+
+    setIsCapturing(true);
+    setIsRecording(false);
+    playRecordStopSound();
+
+    try {
+      const result = await cameraRef.current.stopRecording();
+      const url = URL.createObjectURL(result.blob);
+      capturedUrlsRef.current.add(url);
+
+      let thumbnailUrl: string | undefined;
+      if (result.thumbnailBlob) {
+        thumbnailUrl = URL.createObjectURL(result.thumbnailBlob);
+        capturedUrlsRef.current.add(thumbnailUrl);
+      }
+
+      const newVideo: CapturedPhoto = {
+        id: `video-${Date.now()}`,
+        mediaType: 'video',
+        mimeType: result.mimeType,
+        blob: result.blob,
+        url,
+        thumbnailUrl,
+        durationSec: result.durationSec,
+        width: result.width,
+        height: result.height,
+        lutCode: activeLut.code,
+        lutName: activeLut.name,
+        aspectRatio,
+        intensity,
+        exposure,
+        grain,
+        timestamp: Date.now(),
+      };
+
+      setCapturedPhotos((prev) => [newVideo, ...prev]);
+      setQuickSavePhotoId(newVideo.id);
+      if (quickSaveTimerRef.current) window.clearTimeout(quickSaveTimerRef.current);
+      quickSaveTimerRef.current = window.setTimeout(() => {
+        setQuickSavePhotoId(null);
+      }, 12000);
+    } catch (err) {
+      showToast(
+        err instanceof Error ? err.message : 'Gagal menyimpan rekaman video.',
+        'error'
+      );
+    } finally {
+      setIsCapturing(false);
+    }
+  }, [
+    isCapturing,
+    isRecording,
+    includeAudio,
+    activeLut,
+    aspectRatio,
+    intensity,
+    exposure,
+    grain,
+    showToast,
+  ]);
+
+  const handlePrimaryShutter = useCallback(() => {
+    if (captureMode === 'video') {
+      void handleToggleVideoRecord();
+    } else {
+      void handleCapturePhoto();
+    }
+  }, [captureMode, handleToggleVideoRecord, handleCapturePhoto]);
 
   const latestPhoto = capturedPhotos[0] ?? null;
   const quickSavePhoto = useMemo(
@@ -475,6 +615,7 @@ export default function App() {
         onToggleGrid={() => setShowGrid((g) => !g)}
         onUploadPhotoClick={() => photoInputRef.current?.click()}
         isPhotoMode={Boolean(uploadedSource)}
+        isRecording={isRecording}
         onReturnToCamera={handleReturnToCamera}
       />
 
@@ -493,6 +634,8 @@ export default function App() {
           uploadedSource={uploadedSource}
           isCalibrationMode={isCalibrationMode}
           isFlashing={isFlashing}
+          isRecording={isRecording}
+          recordingSeconds={recordingSeconds}
           onStatusChange={setCameraStatus}
           onRequestUploadPhoto={() => photoInputRef.current?.click()}
           onEnableCalibrationChart={handleEnableCalibrationChart}
@@ -513,8 +656,8 @@ export default function App() {
           </div>
         )}
 
-        {/* Instant Post-Capture Quick Download Bar (one-tap Unduh Sekarang for Android & Desktop) */}
-        {quickSavePhoto && !previewPhotoId && !isCustomStudioOpen && (
+        {/* Instant Post-Capture Quick Download Bar (one-tap Unduh Sekarang for Photos & Videos) */}
+        {quickSavePhoto && !previewPhotoId && !isCustomStudioOpen && !isRecording && (
           <div className="absolute bottom-3 left-1/2 -translate-x-1/2 z-30 w-[calc(100%-1.5rem)] max-w-md bg-white border border-[#E2E8F0] p-2 flex items-center gap-2.5">
             <button
               type="button"
@@ -522,20 +665,38 @@ export default function App() {
                 setPreviewPhotoId(quickSavePhoto.id);
                 setQuickSavePhotoId(null);
               }}
-              className="w-10 h-10 shrink-0 border border-[#E2E8F0] bg-[#09090B] overflow-hidden"
+              className="relative w-10 h-10 shrink-0 border border-[#E2E8F0] bg-[#09090B] overflow-hidden flex items-center justify-center"
               title="Buka pratinjau penuh"
             >
-              <img
-                src={quickSavePhoto.url}
-                alt={quickSavePhoto.lutCode}
-                referrerPolicy="no-referrer"
-                className="w-full h-full object-cover"
-              />
+              {quickSavePhoto.mediaType === 'video' ? (
+                <>
+                  {quickSavePhoto.thumbnailUrl ? (
+                    <img
+                      src={quickSavePhoto.thumbnailUrl}
+                      alt={quickSavePhoto.lutCode}
+                      referrerPolicy="no-referrer"
+                      className="w-full h-full object-cover"
+                    />
+                  ) : null}
+                  <span className="absolute inset-0 bg-black/30 flex items-center justify-center">
+                    <Play className="w-3.5 h-3.5 text-white fill-white" />
+                  </span>
+                </>
+              ) : (
+                <img
+                  src={quickSavePhoto.url}
+                  alt={quickSavePhoto.lutCode}
+                  referrerPolicy="no-referrer"
+                  className="w-full h-full object-cover"
+                />
+              )}
             </button>
 
             <div className="min-w-0 flex-1">
               <p className="text-[11px] font-semibold text-[#0F172A] truncate">
-                Foto siap disimpan
+                {quickSavePhoto.mediaType === 'video'
+                  ? `Video siap disimpan${typeof quickSavePhoto.durationSec === 'number' ? ` · ${formatDuration(quickSavePhoto.durationSec)}` : ''}`
+                  : 'Foto siap disimpan'}
               </p>
               <p className="font-mono text-[10px] text-[#64748B] tabular-nums truncate">
                 {quickSavePhoto.lutCode} · {quickSavePhoto.width}×{quickSavePhoto.height}
@@ -546,7 +707,12 @@ export default function App() {
               href={quickSavePhoto.url}
               download={buildPhotoFilename(quickSavePhoto)}
               onClick={() => {
-                showToast('Mengunduh foto ke penyimpanan HP...', 'success');
+                showToast(
+                  quickSavePhoto.mediaType === 'video'
+                    ? 'Mengunduh video ke penyimpanan HP...'
+                    : 'Mengunduh foto ke penyimpanan HP...',
+                  'success'
+                );
                 setQuickSavePhotoId(null);
               }}
               className="h-9 px-3 bg-[#0F172A] hover:bg-slate-800 active:scale-[0.98] text-white text-[11px] font-semibold flex items-center gap-1.5 whitespace-nowrap shrink-0 transition"
@@ -594,7 +760,13 @@ export default function App() {
           onOpenGalleryModal={() => {
             if (latestPhoto) setPreviewPhotoId(latestPhoto.id);
           }}
-          onCapture={handleCapture}
+          captureMode={captureMode}
+          onCaptureModeChange={handleCaptureModeChange}
+          includeAudio={includeAudio}
+          onToggleAudio={() => setIncludeAudio((a) => !a)}
+          isRecording={isRecording}
+          recordingSeconds={recordingSeconds}
+          onCapture={handlePrimaryShutter}
           isCapturing={isCapturing}
           canCapture={canCapture}
           onImportCubeClick={() => cubeInputRef.current?.click()}

@@ -13,15 +13,30 @@ import {
   type ImageSource,
 } from '../lib/webglLutEngine';
 import {
+  formatDuration,
   getAspectRatioValue,
   type AspectRatio,
   type FacingMode,
   type GrainLevel,
   type LutPreset,
 } from '../lib/types';
+import {
+  startCanvasVideoRecording,
+  type RecordedVideoResult,
+  type VideoRecorderSession,
+} from '../lib/videoRecorder';
+
+export interface VideoCaptureResult extends RecordedVideoResult {
+  thumbnailBlob?: Blob;
+}
 
 export interface CameraCanvasHandle {
   capturePhoto: () => Promise<{ blob: Blob; width: number; height: number }>;
+  startRecording: (
+    includeAudio: boolean,
+    onAudioFallback?: () => void
+  ) => Promise<{ hasAudio: boolean; mimeType: string }>;
+  stopRecording: () => Promise<VideoCaptureResult>;
   retryCamera: () => void;
 }
 
@@ -44,6 +59,8 @@ interface CameraCanvasProps {
   uploadedSource: HTMLImageElement | HTMLCanvasElement | null;
   isCalibrationMode: boolean;
   isFlashing: boolean;
+  isRecording: boolean;
+  recordingSeconds: number;
   onStatusChange: (status: CameraStatusInfo) => void;
   onRequestUploadPhoto: () => void;
   onEnableCalibrationChart: () => void;
@@ -79,6 +96,8 @@ export const CameraCanvas = forwardRef<CameraCanvasHandle, CameraCanvasProps>(
       uploadedSource,
       isCalibrationMode,
       isFlashing,
+      isRecording,
+      recordingSeconds,
       onStatusChange,
       onRequestUploadPhoto,
       onEnableCalibrationChart,
@@ -90,6 +109,9 @@ export const CameraCanvas = forwardRef<CameraCanvasHandle, CameraCanvasProps>(
     const videoRef = useRef<HTMLVideoElement | null>(null);
     const rendererRef = useRef<WebGLLutRenderer | null>(null);
     const streamRef = useRef<MediaStream | null>(null);
+    const recorderSessionRef = useRef<VideoRecorderSession | null>(null);
+    const recordingThumbRef = useRef<Promise<Blob | undefined> | null>(null);
+    const isRecordingRef = useRef<boolean>(false);
 
     const [frameSize, setFrameSize] = useState<{ width: number; height: number }>({
       width: 360,
@@ -186,13 +208,19 @@ export const CameraCanvas = forwardRef<CameraCanvasHandle, CameraCanvasProps>(
       return () => observer.disconnect();
     }, [updateFrameLayout]);
 
-    // Sync WebGL backing store pixel size at full sharpness (up to 2x Retina DPR)
+    useEffect(() => {
+      isRecordingRef.current = isRecording;
+    }, [isRecording]);
+
+    // Sync WebGL backing store pixel size at full sharpness (even dimensions required by H.264/MP4 encoders)
     useEffect(() => {
       const canvas = canvasRef.current;
-      if (!canvas) return;
+      if (!canvas || isRecordingRef.current) return;
       const dpr = Math.min(window.devicePixelRatio || 1, 2);
-      const targetW = Math.max(2, Math.round(frameSize.width * dpr));
-      const targetH = Math.max(2, Math.round(frameSize.height * dpr));
+      const rawW = Math.max(2, Math.round(frameSize.width * dpr));
+      const rawH = Math.max(2, Math.round(frameSize.height * dpr));
+      const targetW = rawW % 2 === 0 ? rawW : rawW - 1;
+      const targetH = rawH % 2 === 0 ? rawH : rawH - 1;
       if (canvas.width !== targetW || canvas.height !== targetH) {
         canvas.width = targetW;
         canvas.height = targetH;
@@ -647,16 +675,76 @@ export const CameraCanvas = forwardRef<CameraCanvasHandle, CameraCanvasProps>(
             aspectRatio: state.aspectRatio,
           });
         },
+        startRecording: async (includeAudio: boolean, onAudioFallback?: () => void) => {
+          const canvas = canvasRef.current;
+          const video = videoRef.current;
+          const state = renderStateRef.current;
+          if (!canvas) {
+            throw new Error('Viewfinder belum siap untuk merekam video.');
+          }
+          if (!state.uploadedSource && (!video || video.readyState < 2 || video.videoWidth === 0)) {
+            throw new Error('Kamera belum siap untuk merekam video.');
+          }
+          if (recorderSessionRef.current) {
+            recorderSessionRef.current.cancel();
+            recorderSessionRef.current = null;
+          }
+
+          // Capture a fast 480px LUT-graded JPEG poster thumbnail in parallel
+          const thumbSource = state.uploadedSource ?? video;
+          if (thumbSource) {
+            recordingThumbRef.current = renderHighResPhoto(
+              thumbSource,
+              state.activeLut,
+              {
+                intensity: state.intensity,
+                exposure: state.exposure,
+                grain: state.grain,
+                mirror: !state.uploadedSource && state.facingMode === 'user',
+                aspectRatio: state.aspectRatio,
+              },
+              480
+            )
+              .then((res) => res.blob)
+              .catch(() => undefined);
+          } else {
+            recordingThumbRef.current = null;
+          }
+
+          const session = await startCanvasVideoRecording(canvas, {
+            includeAudio,
+            onAudioFallback,
+          });
+          recorderSessionRef.current = session;
+          return { hasAudio: session.hasAudio, mimeType: session.mimeType };
+        },
+        stopRecording: async () => {
+          const session = recorderSessionRef.current;
+          recorderSessionRef.current = null;
+          if (!session) {
+            throw new Error('Tidak ada perekaman video yang aktif.');
+          }
+          const result = await session.stop();
+          const thumbnailBlob = recordingThumbRef.current
+            ? await recordingThumbRef.current
+            : undefined;
+          recordingThumbRef.current = null;
+          return { ...result, thumbnailBlob };
+        },
       }),
       []
     );
 
-    // Cleanup interaction timers on unmount
+    // Cleanup interaction timers & active recorder on unmount
     useEffect(() => {
       return () => {
         if (holdTimerRef.current) window.clearTimeout(holdTimerRef.current);
         if (focusHideTimerRef.current) window.clearTimeout(focusHideTimerRef.current);
         if (evHideTimerRef.current) window.clearTimeout(evHideTimerRef.current);
+        if (recorderSessionRef.current) {
+          recorderSessionRef.current.cancel();
+          recorderSessionRef.current = null;
+        }
       };
     }, []);
 
@@ -677,10 +765,12 @@ export const CameraCanvas = forwardRef<CameraCanvasHandle, CameraCanvasProps>(
       didHoldCompareRef.current = false;
       if (holdTimerRef.current) window.clearTimeout(holdTimerRef.current);
 
-      holdTimerRef.current = window.setTimeout(() => {
-        didHoldCompareRef.current = true;
-        setIsComparingOriginal(true);
-      }, 220);
+      if (!isRecordingRef.current) {
+        holdTimerRef.current = window.setTimeout(() => {
+          didHoldCompareRef.current = true;
+          setIsComparingOriginal(true);
+        }, 220);
+      }
     };
 
     const handleFramePointerUp = (e: React.PointerEvent<HTMLDivElement>) => {
@@ -798,8 +888,20 @@ export const CameraCanvas = forwardRef<CameraCanvasHandle, CameraCanvasProps>(
             </div>
           )}
 
+          {/* Live REC Timecode Optical HUD */}
+          {isRecording && (
+            <div className="pointer-events-none absolute top-3 left-1/2 -translate-x-1/2 px-2.5 py-1 bg-[#09090B]/85 border border-[#DC2626]/70 flex items-center gap-2 font-mono text-[11px] font-semibold tracking-[0.12em] text-white tabular-nums">
+              <span
+                className="w-2 h-2 rounded-full bg-[#DC2626] animate-pulse"
+                aria-hidden="true"
+              />
+              <span>REC</span>
+              <span className="text-white/90">{formatDuration(recordingSeconds)}</span>
+            </div>
+          )}
+
           {/* Hold-to-Compare ORIGINAL Indicator */}
-          {isComparingOriginal && (
+          {isComparingOriginal && !isRecording && (
             <div className="pointer-events-none absolute top-3 left-1/2 -translate-x-1/2 px-2.5 py-1 bg-[#09090B]/80 border border-white/25 font-mono text-[10px] tracking-[0.14em] text-white uppercase">
               ORIGINAL
             </div>

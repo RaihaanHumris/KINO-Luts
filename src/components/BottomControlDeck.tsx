@@ -3,14 +3,19 @@ import {
   Camera,
   FileUp,
   Image as ImageIcon,
+  Mic,
+  MicOff,
+  Play,
   Plus,
   RefreshCw,
   SlidersHorizontal,
   Trash2,
 } from 'lucide-react';
 import {
+  formatDuration,
   LUT_CATEGORIES,
   type CapturedPhoto,
+  type CaptureMode,
   type GrainLevel,
   type LutCategory,
   type LutPreset,
@@ -30,6 +35,12 @@ interface BottomControlDeckProps {
   latestPhoto: CapturedPhoto | null;
   photoCount: number;
   onOpenGalleryModal: () => void;
+  captureMode: CaptureMode;
+  onCaptureModeChange: (mode: CaptureMode) => void;
+  includeAudio: boolean;
+  onToggleAudio: () => void;
+  isRecording: boolean;
+  recordingSeconds: number;
   onCapture: () => void;
   isCapturing: boolean;
   canCapture: boolean;
@@ -54,6 +65,12 @@ export const BottomControlDeck: React.FC<BottomControlDeckProps> = ({
   latestPhoto,
   photoCount,
   onOpenGalleryModal,
+  captureMode,
+  onCaptureModeChange,
+  includeAudio,
+  onToggleAudio,
+  isRecording,
+  recordingSeconds,
   onCapture,
   isCapturing,
   canCapture,
@@ -64,6 +81,11 @@ export const BottomControlDeck: React.FC<BottomControlDeckProps> = ({
   onReturnToCamera,
 }) => {
   const intensityPercent = Math.round(intensity * 100);
+  const latestThumbSrc = latestPhoto
+    ? latestPhoto.mediaType === 'video'
+      ? latestPhoto.thumbnailUrl
+      : latestPhoto.url
+    : undefined;
 
   return (
     <section
@@ -277,34 +299,134 @@ export const BottomControlDeck: React.FC<BottomControlDeckProps> = ({
           )}
         </div>
 
-        {/* Row 4: Primary Shutter Dock */}
-        <div className="px-4 sm:px-6 pt-1 pb-2 flex items-center justify-between gap-4">
-          {/* Left: Last Captured Photo Thumbnail */}
+        {/* Row 4: Mode Selector (FOTO / VIDEO) + Optional Mic Toggle */}
+        <div className="px-4 sm:px-6 pt-0.5 pb-1 flex items-center justify-between gap-2">
+          <div className="w-20 flex items-center justify-start">
+            {captureMode === 'video' && (
+              <button
+                type="button"
+                disabled={isRecording}
+                onClick={onToggleAudio}
+                title={
+                  isRecording
+                    ? 'Pengaturan mikrofon terkunci saat merekam'
+                    : includeAudio
+                      ? 'Mikrofon aktif (ketuk untuk bisukan)'
+                      : 'Mikrofon mati (ketuk untuk aktifkan)'
+                }
+                aria-label={includeAudio ? 'Matikan mikrofon' : 'Aktifkan mikrofon'}
+                className={`h-7 px-2 border font-mono text-[10px] font-medium tracking-[0.04em] transition flex items-center gap-1 whitespace-nowrap shrink-0 disabled:opacity-50 ${
+                  includeAudio
+                    ? 'border-[#E2E8F0] bg-white text-[#0F172A] hover:border-[#0F172A]'
+                    : 'border-[#E2E8F0] bg-[#F8FAFC] text-[#64748B]'
+                }`}
+              >
+                {includeAudio ? (
+                  <Mic className="w-3 h-3 text-[#DC2626]" strokeWidth={1.8} />
+                ) : (
+                  <MicOff className="w-3 h-3 text-[#94A3B8]" strokeWidth={1.8} />
+                )}
+                <span>{includeAudio ? 'MIC' : 'MUTE'}</span>
+              </button>
+            )}
+          </div>
+
+          <div
+            role="tablist"
+            aria-label="Mode Pengambilan Kamera"
+            className="flex items-center gap-5"
+          >
+            <button
+              type="button"
+              role="tab"
+              aria-selected={captureMode === 'photo'}
+              disabled={isRecording}
+              onClick={() => onCaptureModeChange('photo')}
+              className={`relative py-1 font-mono text-[11px] tracking-[0.08em] uppercase transition-colors whitespace-nowrap disabled:opacity-45 ${
+                captureMode === 'photo'
+                  ? 'font-semibold text-[#0F172A]'
+                  : 'font-medium text-[#64748B] hover:text-[#0F172A]'
+              }`}
+            >
+              FOTO
+              {captureMode === 'photo' && (
+                <span
+                  className="absolute left-0 right-0 bottom-0 h-[2px] bg-[#DC2626]"
+                  aria-hidden="true"
+                />
+              )}
+            </button>
+
+            <button
+              type="button"
+              role="tab"
+              aria-selected={captureMode === 'video'}
+              disabled={isRecording}
+              onClick={() => onCaptureModeChange('video')}
+              className={`relative py-1 font-mono text-[11px] tracking-[0.08em] uppercase transition-colors whitespace-nowrap disabled:opacity-45 ${
+                captureMode === 'video'
+                  ? 'font-semibold text-[#0F172A]'
+                  : 'font-medium text-[#64748B] hover:text-[#0F172A]'
+              }`}
+            >
+              VIDEO
+              {captureMode === 'video' && (
+                <span
+                  className="absolute left-0 right-0 bottom-0 h-[2px] bg-[#DC2626]"
+                  aria-hidden="true"
+                />
+              )}
+            </button>
+          </div>
+
+          <div className="w-20 flex items-center justify-end">
+            {isRecording && (
+              <span className="font-mono text-[10px] font-semibold tabular-nums text-[#DC2626]">
+                {formatDuration(recordingSeconds)}
+              </span>
+            )}
+          </div>
+        </div>
+
+        {/* Row 5: Primary Shutter Dock */}
+        <div className="px-4 sm:px-6 pt-0.5 pb-2 flex items-center justify-between gap-4">
+          {/* Left: Last Captured Media Thumbnail */}
           <div className="w-24 flex items-center justify-start">
             <button
               type="button"
               onClick={onOpenGalleryModal}
-              disabled={!latestPhoto}
+              disabled={!latestPhoto || isRecording}
               title={
                 latestPhoto
-                  ? 'Lihat & Simpan Foto Terakhir'
-                  : 'Belum ada foto yang diambil'
+                  ? latestPhoto.mediaType === 'video'
+                    ? 'Lihat & Simpan Video Terakhir'
+                    : 'Lihat & Simpan Foto Terakhir'
+                  : 'Belum ada foto atau video yang diambil'
               }
-              aria-label="Buka pratinjau hasil foto"
+              aria-label="Buka pratinjau hasil media"
               className={`relative w-12 h-12 rounded-[6px] border overflow-hidden flex items-center justify-center transition ${
-                latestPhoto
+                latestPhoto && !isRecording
                   ? 'border-[#0F172A] bg-[#09090B] active:scale-[0.95] cursor-pointer'
-                  : 'border-[#E2E8F0] bg-white text-[#94A3B8] cursor-default'
+                  : 'border-[#E2E8F0] bg-white text-[#94A3B8] cursor-default opacity-60'
               }`}
             >
               {latestPhoto ? (
                 <>
-                  <img
-                    src={latestPhoto.url}
-                    alt={`Hasil foto ${latestPhoto.lutCode}`}
-                    referrerPolicy="no-referrer"
-                    className="w-full h-full object-cover"
-                  />
+                  {latestThumbSrc ? (
+                    <img
+                      src={latestThumbSrc}
+                      alt={`Hasil ${latestPhoto.mediaType === 'video' ? 'video' : 'foto'} ${latestPhoto.lutCode}`}
+                      referrerPolicy="no-referrer"
+                      className="w-full h-full object-cover"
+                    />
+                  ) : (
+                    <Play className="w-4 h-4 text-white fill-white" />
+                  )}
+                  {latestPhoto.mediaType === 'video' && (
+                    <span className="absolute top-0.5 left-0.5 w-4 h-4 bg-[#09090B]/75 flex items-center justify-center">
+                      <Play className="w-2.5 h-2.5 text-white fill-white" />
+                    </span>
+                  )}
                   {photoCount > 1 && (
                     <span className="absolute bottom-0.5 right-0.5 px-1 bg-[#09090B]/80 font-mono text-[9px] tabular-nums text-white leading-tight">
                       {photoCount}
@@ -317,21 +439,39 @@ export const BottomControlDeck: React.FC<BottomControlDeckProps> = ({
             </button>
           </div>
 
-          {/* Center: Tactile Mechanical 66px Shutter Button */}
+          {/* Center: Tactile Mechanical 66px Shutter / Video Record Button */}
           <button
             type="button"
             onClick={onCapture}
             disabled={!canCapture || isCapturing}
-            aria-label={isPhotoMode ? 'Simpan Hasil Edit Foto' : 'Ambil Foto'}
-            className={`relative w-[66px] h-[66px] rounded-full border-2 border-[#0F172A] bg-white p-[4px] flex items-center justify-center transition-transform duration-100 active:scale-[0.93] ${
-              !canCapture ? 'opacity-40 cursor-not-allowed' : 'cursor-pointer'
-            }`}
+            aria-label={
+              captureMode === 'video'
+                ? isRecording
+                  ? 'Hentikan Rekaman Video'
+                  : 'Mulai Rekam Video'
+                : isPhotoMode
+                  ? 'Simpan Hasil Edit Foto'
+                  : 'Ambil Foto'
+            }
+            className={`relative w-[66px] h-[66px] rounded-full border-2 bg-white p-[4px] flex items-center justify-center transition-transform duration-100 active:scale-[0.93] ${
+              isRecording ? 'border-[#DC2626]' : 'border-[#0F172A]'
+            } ${!canCapture ? 'opacity-40 cursor-not-allowed' : 'cursor-pointer'}`}
           >
-            <span
-              className={`w-full h-full rounded-full border border-[#CBD5E1] transition-colors duration-100 ${
-                isCapturing ? 'bg-[#DC2626] border-[#DC2626]' : 'bg-white hover:bg-[#F8FAFC]'
-              }`}
-            />
+            {captureMode === 'video' ? (
+              <span
+                className={`transition-all duration-150 bg-[#DC2626] ${
+                  isRecording
+                    ? 'w-6 h-6 rounded-[4px]'
+                    : 'w-full h-full rounded-full hover:bg-[#B91C1C]'
+                }`}
+              />
+            ) : (
+              <span
+                className={`w-full h-full rounded-full border border-[#CBD5E1] transition-colors duration-100 ${
+                  isCapturing ? 'bg-[#DC2626] border-[#DC2626]' : 'bg-white hover:bg-[#F8FAFC]'
+                }`}
+              />
+            )}
           </button>
 
           {/* Right: Import .cube & Flip Camera */}
@@ -339,9 +479,10 @@ export const BottomControlDeck: React.FC<BottomControlDeckProps> = ({
             <button
               type="button"
               onClick={onImportCubeClick}
+              disabled={isRecording}
               title="Import file 3D LUT (.cube)"
               aria-label="Import file .cube"
-              className="h-11 px-2 border border-[#E2E8F0] bg-white hover:bg-[#F8FAFC] active:scale-[0.96] transition flex flex-col items-center justify-center gap-0.5 text-[#0F172A] shrink-0"
+              className="h-11 px-2 border border-[#E2E8F0] bg-white hover:bg-[#F8FAFC] active:scale-[0.96] disabled:opacity-45 disabled:cursor-not-allowed transition flex flex-col items-center justify-center gap-0.5 text-[#0F172A] shrink-0"
             >
               <FileUp className="w-3.5 h-3.5" strokeWidth={1.6} />
               <span className="font-mono text-[8px] font-medium tracking-tight leading-none text-[#64748B]">

@@ -491,7 +491,8 @@ export class WebGLLutRenderer {
 export async function renderHighResPhoto(
   source: ImageSource,
   preset: LutPreset,
-  params: Omit<RenderParams, 'time'>
+  params: Omit<RenderParams, 'time'>,
+  maxEdgeLimit = 4096
 ): Promise<{ blob: Blob; width: number; height: number }> {
   const { width: srcW, height: srcH } = getSourceDimensions(source);
   if (srcW === 0 || srcH === 0) {
@@ -502,7 +503,7 @@ export async function renderHighResPhoto(
   const renderer = new WebGLLutRenderer(offscreen, true);
 
   try {
-    const maxEdge = Math.min(4096, renderer.getMaxTextureSize());
+    const maxEdge = Math.min(maxEdgeLimit, renderer.getMaxTextureSize());
     const [, , cropScaleX, cropScaleY] = computeCropRect(srcW, srcH, params.aspectRatio);
 
     let outW = Math.round(srcW * cropScaleX);

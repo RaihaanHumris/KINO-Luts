@@ -8,6 +8,8 @@ export type PresetCategory = Exclude<LutCategory, 'ALL'>;
 
 export type FacingMode = 'environment' | 'user';
 
+export type CaptureMode = 'photo' | 'video';
+
 export interface ParsedCubeLut {
   title: string;
   size: number;
@@ -32,8 +34,12 @@ export interface LutPreset {
 
 export interface CapturedPhoto {
   id: string;
+  mediaType: 'photo' | 'video';
+  mimeType: string;
   blob: Blob;
   url: string;
+  thumbnailUrl?: string;
+  durationSec?: number;
   width: number;
   height: number;
   lutCode: string;
@@ -87,4 +93,11 @@ export function getGrainUniformValue(grain: GrainLevel): number {
     case 'HIGH':
       return 0.082;
   }
+}
+
+export function formatDuration(seconds: number): string {
+  const safe = Math.max(0, Math.floor(seconds));
+  const mins = Math.floor(safe / 60);
+  const secs = safe % 60;
+  return `${String(mins).padStart(2, '0')}:${String(secs).padStart(2, '0')}`;
 }
