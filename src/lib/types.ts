@@ -27,6 +27,7 @@ export interface LutPreset {
   swatches: [string, string, string];
   isCustom?: boolean;
   createdAt?: number;
+  revision?: number;
 }
 
 export interface CapturedPhoto {

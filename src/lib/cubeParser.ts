@@ -318,3 +318,28 @@ export function formatLutCode(rawTitle: string): string {
   if (!cleaned) return 'CUSTOM-LUT';
   return cleaned.slice(0, 11);
 }
+
+/**
+ * Serializes a 3D LUT Float32Array into a valid standard Adobe .cube text file.
+ */
+export function serializeLutToCube(title: string, size: number, data: Float32Array): string {
+  const safeTitle = title.replace(/"/g, '').trim() || 'KINO CUSTOM';
+  const lines: string[] = [
+    '# Created with KINO 3D LUT Studio',
+    `TITLE "${safeTitle}"`,
+    `LUT_3D_SIZE ${size}`,
+    'DOMAIN_MIN 0.0 0.0 0.0',
+    'DOMAIN_MAX 1.0 1.0 1.0',
+    '',
+  ];
+
+  const total = size * size * size;
+  for (let i = 0; i < total; i++) {
+    const idx = i * 3;
+    lines.push(
+      `${data[idx].toFixed(6)} ${data[idx + 1].toFixed(6)} ${data[idx + 2].toFixed(6)}`
+    );
+  }
+  return lines.join('\n');
+}
+

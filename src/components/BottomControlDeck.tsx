@@ -3,7 +3,9 @@ import {
   Camera,
   FileUp,
   Image as ImageIcon,
+  Plus,
   RefreshCw,
+  SlidersHorizontal,
   Trash2,
 } from 'lucide-react';
 import {
@@ -32,6 +34,7 @@ interface BottomControlDeckProps {
   isCapturing: boolean;
   canCapture: boolean;
   onImportCubeClick: () => void;
+  onOpenCustomStudio: () => void;
   onFlipCamera: () => void;
   isPhotoMode: boolean;
   onReturnToCamera: () => void;
@@ -55,6 +58,7 @@ export const BottomControlDeck: React.FC<BottomControlDeckProps> = ({
   isCapturing,
   canCapture,
   onImportCubeClick,
+  onOpenCustomStudio,
   onFlipCamera,
   isPhotoMode,
   onReturnToCamera,
@@ -97,7 +101,7 @@ export const BottomControlDeck: React.FC<BottomControlDeckProps> = ({
             type="button"
             onClick={onCycleGrain}
             title="Ubah intensitas film grain (OFF / LOW / HIGH)"
-            className={`h-7 px-2.5 border font-mono text-[10px] font-medium tracking-[0.06em] transition flex items-center gap-1.5 whitespace-nowrap shrink-0 active:scale-[0.97] ${
+            className={`h-7 px-2 border font-mono text-[10px] font-medium tracking-[0.05em] transition flex items-center gap-1 whitespace-nowrap shrink-0 active:scale-[0.97] ${
               grain === 'OFF'
                 ? 'border-[#E2E8F0] bg-white text-[#64748B] hover:text-[#0F172A]'
                 : 'border-[#0F172A] bg-[#0F172A] text-white'
@@ -107,6 +111,16 @@ export const BottomControlDeck: React.FC<BottomControlDeckProps> = ({
             <span className={grain === 'OFF' ? 'text-[#0F172A]' : 'text-[#FCA5A5]'}>
               {grain}
             </span>
+          </button>
+
+          <button
+            type="button"
+            onClick={onOpenCustomStudio}
+            title="Buat dan atur Custom LUT sendiri"
+            className="h-7 px-2 border border-[#E2E8F0] bg-white hover:border-[#0F172A] text-[#0F172A] font-mono text-[10px] font-medium tracking-[0.05em] transition flex items-center gap-1 whitespace-nowrap shrink-0 active:scale-[0.97]"
+          >
+            <SlidersHorizontal className="w-3 h-3 text-[#DC2626]" strokeWidth={1.8} />
+            <span>CUSTOM</span>
           </button>
         </div>
 
@@ -146,26 +160,49 @@ export const BottomControlDeck: React.FC<BottomControlDeckProps> = ({
         {/* Row 3: Horizontal LUT Preset Carousel */}
         <div className="px-3.5 sm:px-5 py-2 overflow-x-auto no-scrollbar">
           {presets.length === 0 ? (
-            <div className="h-[74px] flex items-center justify-between gap-3 px-3 border border-dashed border-[#CBD5E1] bg-white/80">
+            <div className="h-[74px] flex items-center justify-between gap-2.5 px-3 border border-dashed border-[#CBD5E1] bg-white/80">
               <div className="min-w-0">
                 <p className="text-xs font-medium text-[#0F172A] truncate">
-                  Belum ada custom LUT (.cube)
+                  Belum ada custom LUT
                 </p>
                 <p className="text-[11px] text-[#64748B] truncate">
-                  Impor file .cube 3D LUT Anda — tersimpan permanen di browser.
+                  Buat LUT dengan settingan sendiri atau impor file .cube.
                 </p>
               </div>
-              <button
-                type="button"
-                onClick={onImportCubeClick}
-                className="h-8 px-3 bg-[#0F172A] text-white text-[11px] font-medium whitespace-nowrap shrink-0 flex items-center gap-1.5 hover:bg-slate-800 transition"
-              >
-                <FileUp className="w-3.5 h-3.5" strokeWidth={1.75} />
-                <span>Import .cube</span>
-              </button>
+              <div className="flex items-center gap-1.5 shrink-0">
+                <button
+                  type="button"
+                  onClick={onOpenCustomStudio}
+                  className="h-8 px-2.5 bg-[#0F172A] text-white text-[11px] font-medium whitespace-nowrap flex items-center gap-1 hover:bg-slate-800 transition"
+                >
+                  <SlidersHorizontal className="w-3 h-3 text-[#FCA5A5]" strokeWidth={1.8} />
+                  <span>Buat LUT</span>
+                </button>
+                <button
+                  type="button"
+                  onClick={onImportCubeClick}
+                  className="h-8 px-2.5 border border-[#E2E8F0] bg-white text-[#0F172A] text-[11px] font-medium whitespace-nowrap flex items-center gap-1 hover:bg-[#F8FAFC] transition"
+                >
+                  <FileUp className="w-3 h-3" strokeWidth={1.75} />
+                  <span>.cube</span>
+                </button>
+              </div>
             </div>
           ) : (
             <div className="flex items-stretch gap-2 snap-x snap-mandatory">
+              {activeCategory === 'CUSTOM' && (
+                <button
+                  type="button"
+                  onClick={onOpenCustomStudio}
+                  title="Buat Custom LUT baru"
+                  className="snap-start shrink-0 w-[74px] h-[74px] rounded-[6px] border border-dashed border-[#94A3B8] bg-white hover:border-[#0F172A] flex flex-col items-center justify-center gap-1 text-[#0F172A] transition active:scale-[0.97]"
+                >
+                  <Plus className="w-4 h-4 text-[#DC2626]" strokeWidth={2} />
+                  <span className="font-mono text-[9px] font-semibold tracking-tight">
+                    BUAT LUT
+                  </span>
+                </button>
+              )}
               {presets.map((preset) => {
                 const isSelected = preset.id === activeLutId;
                 return (

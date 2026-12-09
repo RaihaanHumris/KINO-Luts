@@ -5,6 +5,7 @@ import {
   type CameraCanvasHandle,
   type CameraStatusInfo,
 } from './components/CameraCanvas';
+import { CustomLutPanel } from './components/CustomLutPanel';
 import { PhotoPreviewModal } from './components/PhotoPreviewModal';
 import { TopBar } from './components/TopBar';
 import { createCalibrationChartCanvas } from './lib/calibrationChart';
@@ -12,7 +13,13 @@ import {
   extractSwatchesFromLut,
   formatLutCode,
   parseCubeFile,
+  serializeLutToCube,
 } from './lib/cubeParser';
+import {
+  buildCustomLutPreset,
+  DEFAULT_CUSTOM_LUT_SETTINGS,
+  type CustomLutSettings,
+} from './lib/customLutBuilder';
 import { getBuiltinLutPresets } from './lib/lutPresets';
 import {
   deleteCustomLut,
@@ -33,12 +40,19 @@ import {
 } from './lib/types';
 
 export default function App() {
-  // Initialize 9 built-in 33x33x33 procedural 3D LUT presets synchronously
+  // Initialize 22 built-in 33x33x33 procedural 3D LUT presets (lazy-baked on first select)
   const builtinPresets = useMemo(() => getBuiltinLutPresets(), []);
 
   const [customPresets, setCustomPresets] = useState<LutPreset[]>([]);
   const [activeCategory, setActiveCategory] = useState<LutCategory>('ALL');
   const [activeLutId, setActiveLutId] = useState<string>(builtinPresets[0].id);
+
+  // Live Custom LUT Studio state
+  const [isCustomStudioOpen, setIsCustomStudioOpen] = useState<boolean>(false);
+  const [customSettings, setCustomSettings] = useState<CustomLutSettings>(
+    DEFAULT_CUSTOM_LUT_SETTINGS
+  );
+  const [draftRevision, setDraftRevision] = useState<number>(1);
 
   // Camera & grading controls (default intensity: 85%)
   const [intensity, setIntensity] = useState<number>(0.85);
@@ -73,7 +87,7 @@ export default function App() {
   const cameraRef = useRef<CameraCanvasHandle | null>(null);
   const photoInputRef = useRef<HTMLInputElement | null>(null);
   const cubeInputRef = useRef<HTMLInputElement | null>(null);
-  const capturedUrlsRef = useRef<string[]>([]);
+  const capturedUrlsRef = useRef<Set<string>>(new Set());
 
   const showToast = useCallback(
     (text: string, type: ToastMessage['type'] = 'info') => {
@@ -99,11 +113,13 @@ export default function App() {
     };
   }, []);
 
-  // Revoke object URLs on unmount to keep memory clean
+  // Revoke any remaining object URLs on unmount to keep memory clean
   useEffect(() => {
+    const urlSet = capturedUrlsRef.current;
     return () => {
       if (toastTimerRef.current) window.clearTimeout(toastTimerRef.current);
-      capturedUrlsRef.current.forEach((url) => URL.revokeObjectURL(url));
+      urlSet.forEach((url) => URL.revokeObjectURL(url));
+      urlSet.clear();
     };
   }, []);
 
@@ -118,9 +134,75 @@ export default function App() {
     return builtinPresets.filter((p) => p.category === activeCategory);
   }, [activeCategory, allPresets, builtinPresets, customPresets]);
 
-  const activeLut = useMemo(() => {
+  // Fast 17^3 real-time preview LUT while editing in Custom LUT Studio (<0.5ms per slider tick)
+  const liveDraftLut = useMemo(() => {
+    if (!isCustomStudioOpen) return null;
+    return buildCustomLutPreset(customSettings, {
+      id: 'kino-live-draft',
+      size: 17,
+      revision: draftRevision,
+    });
+  }, [isCustomStudioOpen, customSettings, draftRevision]);
+
+  const selectedPreset = useMemo(() => {
     return allPresets.find((p) => p.id === activeLutId) ?? builtinPresets[0];
   }, [allPresets, activeLutId, builtinPresets]);
+
+  // Active LUT sent to WebGL viewfinder (live draft while Studio is open)
+  const activeLut = liveDraftLut ?? selectedPreset;
+
+  const handleOpenCustomStudio = useCallback(() => {
+    const nextNum = customPresets.length + 1;
+    setCustomSettings((prev) => ({
+      ...prev,
+      name: `MY-LUT-${String(nextNum).padStart(2, '0')}`,
+    }));
+    setDraftRevision((r) => r + 1);
+    setIsCustomStudioOpen(true);
+  }, [customPresets.length]);
+
+  const handleCustomSettingsChange = useCallback((next: CustomLutSettings) => {
+    setCustomSettings(next);
+    setDraftRevision((r) => r + 1);
+  }, []);
+
+  const handleSaveCustomLut = useCallback(async () => {
+    const newPreset = buildCustomLutPreset(customSettings, {
+      id: `custom-${Date.now()}-${Math.random().toString(36).slice(2, 7)}`,
+      size: 33,
+    });
+
+    try {
+      await saveCustomLut(newPreset);
+    } catch {
+      // Keep active in session even if IndexedDB is restricted in private mode
+    }
+
+    setCustomPresets((prev) => [newPreset, ...prev]);
+    setActiveCategory('CUSTOM');
+    setActiveLutId(newPreset.id);
+    setIsCustomStudioOpen(false);
+    showToast(`Custom LUT ${newPreset.code} (33³) disimpan permanen.`, 'success');
+  }, [customSettings, showToast]);
+
+  const handleExportCustomCube = useCallback(() => {
+    const fullPreset = buildCustomLutPreset(customSettings, {
+      id: 'export-temp',
+      size: 33,
+    });
+    const cubeText = serializeLutToCube(fullPreset.name, fullPreset.size, fullPreset.data);
+    const blob = new Blob([cubeText], { type: 'text/plain;charset=utf-8' });
+    const url = URL.createObjectURL(blob);
+    const filename = `KINO-${fullPreset.code}.cube`;
+    const link = document.createElement('a');
+    link.href = url;
+    link.download = filename;
+    document.body.appendChild(link);
+    link.click();
+    document.body.removeChild(link);
+    window.setTimeout(() => URL.revokeObjectURL(url), 1000);
+    showToast(`File ${filename} berhasil diunduh.`, 'success');
+  }, [customSettings, showToast]);
 
   const handleCycleAspectRatio = useCallback(() => {
     setAspectRatio((prev) => {
@@ -216,6 +298,7 @@ export default function App() {
         setCustomPresets((prev) => [newPreset, ...prev]);
         setActiveCategory('CUSTOM');
         setActiveLutId(newPreset.id);
+        setIsCustomStudioOpen(false);
         showToast(`LUT ${code} (${parsed.size}³) berhasil diimpor.`, 'success');
       } catch (err) {
         showToast(
@@ -243,6 +326,44 @@ export default function App() {
     [activeLutId, builtinPresets, showToast]
   );
 
+  // Delete a single captured photo from session gallery
+  const handleDeletePhoto = useCallback(
+    (id: string) => {
+      setCapturedPhotos((prev) => {
+        const idx = prev.findIndex((p) => p.id === id);
+        if (idx === -1) return prev;
+
+        const target = prev[idx];
+        URL.revokeObjectURL(target.url);
+        capturedUrlsRef.current.delete(target.url);
+
+        const next = prev.filter((p) => p.id !== id);
+        if (next.length === 0) {
+          setPreviewPhotoId(null);
+        } else if (previewPhotoId === id) {
+          const fallbackPhoto = next[Math.min(idx, next.length - 1)];
+          setPreviewPhotoId(fallbackPhoto.id);
+        }
+        return next;
+      });
+      showToast('Foto dihapus dari sesi.', 'info');
+    },
+    [previewPhotoId, showToast]
+  );
+
+  // Clear all captured photos in current session
+  const handleDeleteAllPhotos = useCallback(() => {
+    setCapturedPhotos((prev) => {
+      prev.forEach((p) => {
+        URL.revokeObjectURL(p.url);
+        capturedUrlsRef.current.delete(p.url);
+      });
+      return [];
+    });
+    setPreviewPhotoId(null);
+    showToast('Semua foto sesi telah dihapus.', 'info');
+  }, [showToast]);
+
   // High-Resolution Shutter Capture (80ms white flash + Web Audio shutter sound + Offscreen WebGL export)
   const handleCapture = useCallback(async () => {
     if (isCapturing || !cameraRef.current) return;
@@ -258,7 +379,7 @@ export default function App() {
     try {
       const result = await cameraRef.current.capturePhoto();
       const url = URL.createObjectURL(result.blob);
-      capturedUrlsRef.current.push(url);
+      capturedUrlsRef.current.add(url);
 
       const newPhoto: CapturedPhoto = {
         id: `photo-${Date.now()}`,
@@ -346,7 +467,7 @@ export default function App() {
         <CameraCanvas
           ref={cameraRef}
           activeLut={activeLut}
-          intensity={intensity}
+          intensity={isCustomStudioOpen ? 1 : intensity}
           exposure={exposure}
           onExposureChange={setExposure}
           grain={grain}
@@ -377,38 +498,52 @@ export default function App() {
         )}
       </div>
 
-      {/* 3. Bottom Control Deck (4 Rows) */}
-      <BottomControlDeck
-        intensity={intensity}
-        onIntensityChange={setIntensity}
-        grain={grain}
-        onCycleGrain={handleCycleGrain}
-        activeCategory={activeCategory}
-        onCategoryChange={setActiveCategory}
-        presets={visiblePresets}
-        activeLutId={activeLut.id}
-        onSelectLut={(preset) => setActiveLutId(preset.id)}
-        onDeleteCustomLut={handleDeleteCustomLut}
-        latestPhoto={latestPhoto}
-        photoCount={capturedPhotos.length}
-        onOpenGalleryModal={() => {
-          if (latestPhoto) setPreviewPhotoId(latestPhoto.id);
-        }}
-        onCapture={handleCapture}
-        isCapturing={isCapturing}
-        canCapture={canCapture}
-        onImportCubeClick={() => cubeInputRef.current?.click()}
-        onFlipCamera={handleFlipCamera}
-        isPhotoMode={Boolean(uploadedSource)}
-        onReturnToCamera={handleReturnToCamera}
-      />
+      {/* 3. Bottom Control Deck OR Live Custom LUT Studio */}
+      {isCustomStudioOpen && liveDraftLut ? (
+        <CustomLutPanel
+          settings={customSettings}
+          swatches={liveDraftLut.swatches}
+          onChange={handleCustomSettingsChange}
+          onSave={handleSaveCustomLut}
+          onExportCube={handleExportCustomCube}
+          onCancel={() => setIsCustomStudioOpen(false)}
+        />
+      ) : (
+        <BottomControlDeck
+          intensity={intensity}
+          onIntensityChange={setIntensity}
+          grain={grain}
+          onCycleGrain={handleCycleGrain}
+          activeCategory={activeCategory}
+          onCategoryChange={setActiveCategory}
+          presets={visiblePresets}
+          activeLutId={selectedPreset.id}
+          onSelectLut={(preset) => setActiveLutId(preset.id)}
+          onDeleteCustomLut={handleDeleteCustomLut}
+          latestPhoto={latestPhoto}
+          photoCount={capturedPhotos.length}
+          onOpenGalleryModal={() => {
+            if (latestPhoto) setPreviewPhotoId(latestPhoto.id);
+          }}
+          onCapture={handleCapture}
+          isCapturing={isCapturing}
+          canCapture={canCapture}
+          onImportCubeClick={() => cubeInputRef.current?.click()}
+          onOpenCustomStudio={handleOpenCustomStudio}
+          onFlipCamera={handleFlipCamera}
+          isPhotoMode={Boolean(uploadedSource)}
+          onReturnToCamera={handleReturnToCamera}
+        />
+      )}
 
-      {/* Fullscreen Photo Preview & Save to Gallery Modal */}
+      {/* Fullscreen Photo Preview & Save / Delete Modal */}
       {previewPhotoId && (
         <PhotoPreviewModal
           photos={capturedPhotos}
           selectedPhotoId={previewPhotoId}
           onSelectPhoto={setPreviewPhotoId}
+          onDeletePhoto={handleDeletePhoto}
+          onDeleteAllPhotos={handleDeleteAllPhotos}
           onClose={() => setPreviewPhotoId(null)}
           onNotify={showToast}
         />

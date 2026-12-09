@@ -1,11 +1,13 @@
 import React, { useEffect, useState } from 'react';
-import { Check, Download, Share2, X } from 'lucide-react';
+import { Check, Download, Share2, Trash2, X } from 'lucide-react';
 import type { CapturedPhoto } from '../lib/types';
 
 interface PhotoPreviewModalProps {
   photos: CapturedPhoto[];
   selectedPhotoId: string | null;
   onSelectPhoto: (id: string) => void;
+  onDeletePhoto: (id: string) => void;
+  onDeleteAllPhotos: () => void;
   onClose: () => void;
   onNotify: (text: string, type?: 'info' | 'success' | 'error') => void;
 }
@@ -24,17 +26,21 @@ export const PhotoPreviewModal: React.FC<PhotoPreviewModalProps> = ({
   photos,
   selectedPhotoId,
   onSelectPhoto,
+  onDeletePhoto,
+  onDeleteAllPhotos,
   onClose,
   onNotify,
 }) => {
   const [isSaving, setIsSaving] = useState(false);
   const [justSaved, setJustSaved] = useState(false);
+  const [confirmClearAll, setConfirmClearAll] = useState(false);
 
   const activePhoto =
     photos.find((p) => p.id === selectedPhotoId) ?? photos[0] ?? null;
 
   useEffect(() => {
     setJustSaved(false);
+    setConfirmClearAll(false);
   }, [activePhoto?.id]);
 
   useEffect(() => {
@@ -153,14 +159,27 @@ export const PhotoPreviewModal: React.FC<PhotoPreviewModalProps> = ({
           </span>
         </div>
 
-        <button
-          type="button"
-          onClick={onClose}
-          aria-label="Tutup pratinjau"
-          className="w-9 h-9 border border-[#E2E8F0] bg-white hover:bg-[#F8FAFC] flex items-center justify-center text-[#0F172A] transition"
-        >
-          <X className="w-4 h-4" strokeWidth={1.75} />
-        </button>
+        <div className="flex items-center gap-1.5 shrink-0">
+          <button
+            type="button"
+            onClick={() => onDeletePhoto(activePhoto.id)}
+            title="Hapus foto ini"
+            aria-label="Hapus foto ini"
+            className="h-9 px-2.5 border border-[#E2E8F0] bg-white hover:border-[#DC2626] hover:text-[#DC2626] flex items-center gap-1.5 text-xs font-medium text-[#64748B] transition whitespace-nowrap"
+          >
+            <Trash2 className="w-3.5 h-3.5" strokeWidth={1.75} />
+            <span>Hapus</span>
+          </button>
+
+          <button
+            type="button"
+            onClick={onClose}
+            aria-label="Tutup pratinjau"
+            className="w-9 h-9 border border-[#E2E8F0] bg-white hover:bg-[#F8FAFC] flex items-center justify-center text-[#0F172A] transition"
+          >
+            <X className="w-4 h-4" strokeWidth={1.75} />
+          </button>
+        </div>
       </div>
 
       {/* Center High-Contrast Obsidian Photo Stage */}
@@ -178,27 +197,47 @@ export const PhotoPreviewModal: React.FC<PhotoPreviewModalProps> = ({
         <div className="max-w-2xl mx-auto flex flex-col gap-3">
           {/* Session Filmstrip (shown when multiple shots captured in session) */}
           {photos.length > 1 && (
-            <div className="flex items-center gap-1.5 overflow-x-auto no-scrollbar pb-0.5">
-              {photos.map((photo) => {
-                const isSelected = photo.id === activePhoto.id;
-                return (
-                  <button
-                    key={photo.id}
-                    type="button"
-                    onClick={() => onSelectPhoto(photo.id)}
-                    className={`relative w-11 h-11 shrink-0 overflow-hidden border transition ${
-                      isSelected ? 'border-[#DC2626] ring-1 ring-[#DC2626]' : 'border-[#E2E8F0] opacity-70 hover:opacity-100'
-                    }`}
-                  >
-                    <img
-                      src={photo.url}
-                      alt={photo.lutCode}
-                      referrerPolicy="no-referrer"
-                      className="w-full h-full object-cover"
-                    />
-                  </button>
-                );
-              })}
+            <div className="flex items-center justify-between gap-2 pb-0.5">
+              <div className="flex items-center gap-1.5 overflow-x-auto no-scrollbar min-w-0">
+                {photos.map((photo) => {
+                  const isSelected = photo.id === activePhoto.id;
+                  return (
+                    <button
+                      key={photo.id}
+                      type="button"
+                      onClick={() => onSelectPhoto(photo.id)}
+                      className={`relative w-11 h-11 shrink-0 overflow-hidden border transition ${
+                        isSelected ? 'border-[#DC2626] ring-1 ring-[#DC2626]' : 'border-[#E2E8F0] opacity-70 hover:opacity-100'
+                      }`}
+                    >
+                      <img
+                        src={photo.url}
+                        alt={photo.lutCode}
+                        referrerPolicy="no-referrer"
+                        className="w-full h-full object-cover"
+                      />
+                    </button>
+                  );
+                })}
+              </div>
+
+              {confirmClearAll ? (
+                <button
+                  type="button"
+                  onClick={onDeleteAllPhotos}
+                  className="h-8 px-2.5 bg-[#DC2626] text-white font-mono text-[10px] font-medium whitespace-nowrap shrink-0 transition"
+                >
+                  Konfirmasi Hapus ({photos.length})
+                </button>
+              ) : (
+                <button
+                  type="button"
+                  onClick={() => setConfirmClearAll(true)}
+                  className="h-8 px-2.5 border border-[#E2E8F0] bg-white hover:border-[#DC2626] hover:text-[#DC2626] font-mono text-[10px] font-medium text-[#64748B] whitespace-nowrap shrink-0 transition"
+                >
+                  Hapus Semua
+                </button>
+              )}
             </div>
           )}
 

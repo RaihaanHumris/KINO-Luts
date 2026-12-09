@@ -361,7 +361,8 @@ export class WebGLLutRenderer {
   }
 
   public uploadLut(preset: LutPreset): void {
-    if (this.activeLutId === preset.id) {
+    const cacheKey = `${preset.id}:${preset.revision ?? 0}`;
+    if (this.activeLutId === cacheKey) {
       return;
     }
 
@@ -423,7 +424,7 @@ export class WebGLLutRenderer {
       this.activeLutSize = effectiveSize;
     }
 
-    this.activeLutId = preset.id;
+    this.activeLutId = cacheKey;
   }
 
   public renderFrame(source: ImageSource, params: RenderParams): void {
