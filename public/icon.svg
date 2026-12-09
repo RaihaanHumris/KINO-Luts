@@ -1,0 +1,16 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 512 512" width="512" height="512">
+  <rect width="512" height="512" rx="96" fill="#0F172A" />
+  <!-- Subtle architectural crosshair ticks -->
+  <line x1="256" y1="48" x2="256" y2="80" stroke="#334155" stroke-width="6" stroke-linecap="square" />
+  <line x1="256" y1="432" x2="256" y2="464" stroke="#334155" stroke-width="6" stroke-linecap="square" />
+  <line x1="48" y1="256" x2="80" y2="256" stroke="#334155" stroke-width="6" stroke-linecap="square" />
+  <line x1="432" y1="256" x2="464" y2="256" stroke="#334155" stroke-width="6" stroke-linecap="square" />
+  <!-- Outer precision optical lens ring -->
+  <circle cx="256" cy="256" r="144" fill="none" stroke="#FFFFFF" stroke-width="20" />
+  <!-- Inner aperture ring -->
+  <circle cx="256" cy="256" r="72" fill="none" stroke="#94A3B8" stroke-width="8" />
+  <!-- Center glass core -->
+  <circle cx="256" cy="256" r="24" fill="#FFFFFF" />
+  <!-- Leica/KINO signature optical red recording dot -->
+  <circle cx="378" cy="134" r="22" fill="#DC2626" />
+</svg>

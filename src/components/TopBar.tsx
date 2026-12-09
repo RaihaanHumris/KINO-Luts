@@ -2,6 +2,7 @@ import React from 'react';
 import { Camera, Grid3X3, ImagePlus } from 'lucide-react';
 import type { AspectRatio } from '../lib/types';
 import type { CameraStatusInfo } from './CameraCanvas';
+import { PWAInstallButton } from './PWAInstallButton';
 
 interface TopBarProps {
   cameraStatus: CameraStatusInfo;
@@ -75,15 +76,17 @@ export const TopBar: React.FC<TopBarProps> = ({
 
       {/* Right: Optical Utility Controls */}
       <div className="flex items-center gap-1 sm:gap-1.5 shrink-0">
+        <PWAInstallButton />
+
         {isPhotoMode && (
           <button
             type="button"
             onClick={onReturnToCamera}
             title="Kembali ke Kamera Live"
-            className="h-9 px-2.5 border border-[#E2E8F0] bg-white text-[#0F172A] hover:bg-[#F8FAFC] active:scale-[0.98] transition flex items-center gap-1.5 text-[11px] font-medium whitespace-nowrap shrink-0"
+            className="h-9 px-2 border border-[#E2E8F0] bg-white text-[#0F172A] hover:bg-[#F8FAFC] active:scale-[0.98] transition flex items-center gap-1 text-[11px] font-medium whitespace-nowrap shrink-0"
           >
             <Camera className="w-3.5 h-3.5 text-[#DC2626]" strokeWidth={1.75} />
-            <span className="hidden xs:inline sm:inline">Live</span>
+            <span className="hidden sm:inline">Live</span>
           </button>
         )}
 
