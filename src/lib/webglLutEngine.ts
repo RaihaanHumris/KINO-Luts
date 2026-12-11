@@ -14,6 +14,12 @@ export interface RenderParams {
   mirror: boolean;
   aspectRatio: AspectRatio;
   time: number;
+  digitalZoom?: number; // >= 1.0
+  stabScale?: number; // >= 1.0 (e.g. 1.06 when EIS active)
+  stabOffsetX?: number; // UV compensation X
+  stabOffsetY?: number; // UV compensation Y
+  sharpness?: number; // 0..1 Contrast-Adaptive Sharpening strength
+  clarity?: number; // 0..0.25 subtle optical micro-contrast
 }
 
 export type ImageSource =
@@ -45,6 +51,9 @@ uniform float u_grainAmount;
 uniform float u_time;
 uniform float u_mirror;
 uniform vec4 u_cropRect;
+uniform vec2 u_texelSize;
+uniform float u_sharpness;
+uniform float u_clarity;
 
 in vec2 v_texCoord;
 out vec4 outColor;
@@ -53,6 +62,35 @@ float hash12(vec2 p) {
   vec3 p3 = fract(vec3(p.xyx) * 0.1031);
   p3 += dot(p3, p3.yzx + 33.33);
   return fract((p3.x + p3.y) * p3.z);
+}
+
+vec3 sampleCrisp(vec2 uv) {
+  vec3 c = texture(u_image, uv).rgb;
+  if (u_sharpness <= 0.001) {
+    return c;
+  }
+  vec3 n = texture(u_image, uv + vec2(0.0, -u_texelSize.y)).rgb;
+  vec3 s = texture(u_image, uv + vec2(0.0,  u_texelSize.y)).rgb;
+  vec3 w = texture(u_image, uv + vec2(-u_texelSize.x, 0.0)).rgb;
+  vec3 e = texture(u_image, uv + vec2( u_texelSize.x, 0.0)).rgb;
+
+  vec3 mn = min(c, min(min(n, s), min(w, e)));
+  vec3 mx = max(c, max(max(n, s), max(w, e)));
+
+  // Contrast-Adaptive Sharpening (CAS) — crisp detail with zero harsh halos
+  vec3 amp = clamp(min(mn, 1.0 - mx) / max(mx, vec3(0.0001)), 0.0, 1.0);
+  amp = sqrt(amp);
+
+  vec3 avg = (n + s + w + e) * 0.25;
+  vec3 sharpened = c + (c - avg) * (amp * u_sharpness);
+  return clamp(sharpened, mn * 0.96, mx * 1.04);
+}
+
+vec3 applyOpticalClarity(vec3 c, float clarity) {
+  if (clarity <= 0.0001) return c;
+  // Gentle optical S-curve micro-contrast centered on midtones for clean, vivid depth
+  vec3 sCurve = c * c * (3.0 - 2.0 * c);
+  return clamp(mix(c, sCurve, clarity), 0.0, 1.0);
 }
 
 vec3 applyExposure(vec3 c, float ev) {
@@ -70,8 +108,9 @@ void main() {
   }
 
   vec2 sampleUv = u_cropRect.xy + uv * u_cropRect.zw;
-  vec3 original = texture(u_image, sampleUv).rgb;
-  vec3 exposed = applyExposure(original, u_exposure);
+  vec3 original = sampleCrisp(sampleUv);
+  vec3 clarified = applyOpticalClarity(original, u_clarity);
+  vec3 exposed = applyExposure(clarified, u_exposure);
 
   vec3 lutCoord = (exposed * (u_lutSize - 1.0) + 0.5) / u_lutSize;
   vec3 graded = texture(u_lut, lutCoord).rgb;
@@ -113,6 +152,9 @@ uniform float u_grainAmount;
 uniform float u_time;
 uniform float u_mirror;
 uniform vec4 u_cropRect;
+uniform vec2 u_texelSize;
+uniform float u_sharpness;
+uniform float u_clarity;
 
 varying vec2 v_texCoord;
 
@@ -120,6 +162,33 @@ float hash12(vec2 p) {
   vec3 p3 = fract(vec3(p.xyx) * 0.1031);
   p3 += dot(p3, p3.yzx + 33.33);
   return fract((p3.x + p3.y) * p3.z);
+}
+
+vec3 sampleCrisp(vec2 uv) {
+  vec3 c = texture2D(u_image, uv).rgb;
+  if (u_sharpness <= 0.001) {
+    return c;
+  }
+  vec3 n = texture2D(u_image, uv + vec2(0.0, -u_texelSize.y)).rgb;
+  vec3 s = texture2D(u_image, uv + vec2(0.0,  u_texelSize.y)).rgb;
+  vec3 w = texture2D(u_image, uv + vec2(-u_texelSize.x, 0.0)).rgb;
+  vec3 e = texture2D(u_image, uv + vec2( u_texelSize.x, 0.0)).rgb;
+
+  vec3 mn = min(c, min(min(n, s), min(w, e)));
+  vec3 mx = max(c, max(max(n, s), max(w, e)));
+
+  vec3 amp = clamp(min(mn, 1.0 - mx) / max(mx, vec3(0.0001)), 0.0, 1.0);
+  amp = sqrt(amp);
+
+  vec3 avg = (n + s + w + e) * 0.25;
+  vec3 sharpened = c + (c - avg) * (amp * u_sharpness);
+  return clamp(sharpened, mn * 0.96, mx * 1.04);
+}
+
+vec3 applyOpticalClarity(vec3 c, float clarity) {
+  if (clarity <= 0.0001) return c;
+  vec3 sCurve = c * c * (3.0 - 2.0 * c);
+  return clamp(mix(c, sCurve, clarity), 0.0, 1.0);
 }
 
 vec3 applyExposure(vec3 c, float ev) {
@@ -156,8 +225,9 @@ void main() {
   }
 
   vec2 sampleUv = u_cropRect.xy + uv * u_cropRect.zw;
-  vec3 original = texture2D(u_image, sampleUv).rgb;
-  vec3 exposed = applyExposure(original, u_exposure);
+  vec3 original = sampleCrisp(sampleUv);
+  vec3 clarified = applyOpticalClarity(original, u_clarity);
+  vec3 exposed = applyExposure(clarified, u_exposure);
   vec3 graded = sampleLut2D(exposed);
 
   vec3 color = mix(exposed, graded, clamp(u_intensity, 0.0, 1.0));
@@ -178,7 +248,11 @@ void main() {
 export function computeCropRect(
   srcWidth: number,
   srcHeight: number,
-  aspectRatio: AspectRatio
+  aspectRatio: AspectRatio,
+  digitalZoom = 1,
+  stabScale = 1,
+  stabOffsetX = 0,
+  stabOffsetY = 0
 ): [number, number, number, number] {
   if (srcWidth <= 0 || srcHeight <= 0) {
     return [0, 0, 1, 1];
@@ -186,17 +260,36 @@ export function computeCropRect(
   const srcRatio = srcWidth / srcHeight;
   const targetRatio = getAspectRatioValue(aspectRatio);
 
-  if (Math.abs(srcRatio - targetRatio) < 0.001) {
-    return [0, 0, 1, 1];
+  let baseX = 0;
+  let baseY = 0;
+  let baseW = 1;
+  let baseH = 1;
+
+  if (Math.abs(srcRatio - targetRatio) >= 0.001) {
+    if (srcRatio > targetRatio) {
+      baseW = targetRatio / srcRatio;
+      baseX = (1 - baseW) * 0.5;
+    } else {
+      baseH = srcRatio / targetRatio;
+      baseY = (1 - baseH) * 0.5;
+    }
   }
 
-  if (srcRatio > targetRatio) {
-    const scaleX = targetRatio / srcRatio;
-    return [(1 - scaleX) * 0.5, 0, scaleX, 1];
-  } else {
-    const scaleY = srcRatio / targetRatio;
-    return [0, (1 - scaleY) * 0.5, 1, scaleY];
+  const totalZoom = Math.max(1, digitalZoom) * Math.max(1, stabScale);
+  if (totalZoom <= 1.0005 && Math.abs(stabOffsetX) < 0.0001 && Math.abs(stabOffsetY) < 0.0001) {
+    return [baseX, baseY, baseW, baseH];
   }
+
+  const zw = baseW / totalZoom;
+  const zh = baseH / totalZoom;
+  const maxShiftX = (baseW - zw) * 0.48;
+  const maxShiftY = (baseH - zh) * 0.48;
+  const clampedOffX = Math.max(-maxShiftX, Math.min(maxShiftX, stabOffsetX));
+  const clampedOffY = Math.max(-maxShiftY, Math.min(maxShiftY, stabOffsetY));
+
+  const zx = Math.max(0, Math.min(1 - zw, baseX + (baseW - zw) * 0.5 + clampedOffX));
+  const zy = Math.max(0, Math.min(1 - zh, baseY + (baseH - zh) * 0.5 + clampedOffY));
+  return [zx, zy, zw, zh];
 }
 
 export function getSourceDimensions(source: ImageSource): { width: number; height: number } {
@@ -277,6 +370,9 @@ export class WebGLLutRenderer {
     u_time: WebGLUniformLocation | null;
     u_mirror: WebGLUniformLocation | null;
     u_cropRect: WebGLUniformLocation | null;
+    u_texelSize: WebGLUniformLocation | null;
+    u_sharpness: WebGLUniformLocation | null;
+    u_clarity: WebGLUniformLocation | null;
   };
 
   constructor(canvas: HTMLCanvasElement, preserveDrawingBuffer = false) {
@@ -353,6 +449,9 @@ export class WebGLLutRenderer {
       u_time: gl.getUniformLocation(this.program, 'u_time'),
       u_mirror: gl.getUniformLocation(this.program, 'u_mirror'),
       u_cropRect: gl.getUniformLocation(this.program, 'u_cropRect'),
+      u_texelSize: gl.getUniformLocation(this.program, 'u_texelSize'),
+      u_sharpness: gl.getUniformLocation(this.program, 'u_sharpness'),
+      u_clarity: gl.getUniformLocation(this.program, 'u_clarity'),
     };
   }
 
@@ -460,7 +559,22 @@ export class WebGLLutRenderer {
       gl.bindTexture(gl.TEXTURE_2D, this.lutTexture);
     }
 
-    const [cropX, cropY, cropW, cropH] = computeCropRect(srcW, srcH, params.aspectRatio);
+    const digitalZoom = Math.max(1, params.digitalZoom ?? 1);
+    const stabScale = Math.max(1, params.stabScale ?? 1);
+    const [cropX, cropY, cropW, cropH] = computeCropRect(
+      srcW,
+      srcH,
+      params.aspectRatio,
+      digitalZoom,
+      stabScale,
+      params.stabOffsetX ?? 0,
+      params.stabOffsetY ?? 0
+    );
+
+    // Subtle optical clarity + Contrast-Adaptive Sharpening (boosted gently when digitally zoomed)
+    const defaultSharp = Math.min(0.82, 0.52 + Math.max(0, digitalZoom - 1) * 0.14);
+    const sharpness = params.sharpness ?? defaultSharp;
+    const clarity = params.clarity ?? 0.08;
 
     gl.uniform1i(this.uniforms.u_image, 0);
     gl.uniform1i(this.uniforms.u_lut, 1);
@@ -471,6 +585,9 @@ export class WebGLLutRenderer {
     gl.uniform1f(this.uniforms.u_time, params.time);
     gl.uniform1f(this.uniforms.u_mirror, params.mirror ? 1.0 : 0.0);
     gl.uniform4f(this.uniforms.u_cropRect, cropX, cropY, cropW, cropH);
+    gl.uniform2f(this.uniforms.u_texelSize, 1.0 / srcW, 1.0 / srcH);
+    gl.uniform1f(this.uniforms.u_sharpness, sharpness);
+    gl.uniform1f(this.uniforms.u_clarity, clarity);
 
     gl.drawArrays(gl.TRIANGLES, 0, 6);
   }
@@ -596,7 +713,13 @@ export async function renderHighResPhoto(
 
   try {
     const maxEdge = Math.min(maxEdgeLimit, renderer.getMaxTextureSize());
-    const [, , cropScaleX, cropScaleY] = computeCropRect(srcW, srcH, params.aspectRatio);
+    const [, , cropScaleX, cropScaleY] = computeCropRect(
+      srcW,
+      srcH,
+      params.aspectRatio,
+      1,
+      1
+    );
 
     let outW = Math.round(srcW * cropScaleX);
     let outH = Math.round(srcH * cropScaleY);
@@ -617,7 +740,7 @@ export async function renderHighResPhoto(
       time: 42.17,
     });
 
-    const blob = await canvasToJpegBlobSafe(offscreen, 0.95);
+    const blob = await canvasToJpegBlobSafe(offscreen, 0.97);
     return { blob, width: outW, height: outH };
   } finally {
     // Immediately release 4K offscreen framebuffer RAM while keeping the context warm

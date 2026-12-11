@@ -8,6 +8,15 @@ import React, {
 } from 'react';
 import { Camera, ImagePlus, Palette, RotateCcw, SunMedium } from 'lucide-react';
 import {
+  applyHardwareZoom,
+  applyNativeISPStabilization,
+  extractCameraCapabilities,
+  GyroOpticalStabilizer,
+  requestGyroStabilizerPermission,
+  splitHybridZoom,
+  type HardwareCameraCapabilities,
+} from '../lib/cameraStabilizer';
+import {
   renderHighResPhoto,
   WebGLLutRenderer,
   type ImageSource,
@@ -129,10 +138,43 @@ export const CameraCanvas = forwardRef<CameraCanvasHandle, CameraCanvasProps>(
     const [focusPoint, setFocusPoint] = useState<FocusPoint | null>(null);
     const [showEvControl, setShowEvControl] = useState<boolean>(false);
 
+    // Hybrid Hardware/Digital Zoom & Native Stabilization (EIS) states
+    const [hwCaps, setHwCaps] = useState<HardwareCameraCapabilities>({
+      supportsHardwareZoom: false,
+      minZoom: 1,
+      maxZoom: 1,
+      zoomStep: 0.1,
+      supportsContinuousFocus: false,
+      supportsContinuousExposure: false,
+      supportsContinuousWB: false,
+    });
+    const [zoomLevel, setZoomLevel] = useState<number>(1);
+    const [stabilizerEnabled, setStabilizerEnabled] = useState<boolean>(true);
+    const [showZoomBadge, setShowZoomBadge] = useState<boolean>(false);
+
     const holdTimerRef = useRef<number | null>(null);
     const focusHideTimerRef = useRef<number | null>(null);
     const evHideTimerRef = useRef<number | null>(null);
+    const zoomBadgeTimerRef = useRef<number | null>(null);
     const didHoldCompareRef = useRef<boolean>(false);
+
+    // Zero-recreation refs for smooth 60fps zoom glide, gyro EIS, and pinch gesture
+    const hwCapsRef = useRef<HardwareCameraCapabilities>(hwCaps);
+    const targetDigitalZoomRef = useRef<number>(1);
+    const smoothDigitalZoomRef = useRef<number>(1);
+    const lastHwZoomSentRef = useRef<number>(1);
+    const lastHwZoomTimeRef = useRef<number>(0);
+    const stabilizerRef = useRef<GyroOpticalStabilizer>(new GyroOpticalStabilizer());
+    const stabilizerEnabledRef = useRef<boolean>(true);
+    const gyroPermissionTriedRef = useRef<boolean>(false);
+    const videoFrameSeqRef = useRef<number>(0);
+
+    // Pinch-to-zoom active touch pointer map
+    const activePointersRef = useRef<Map<number, { x: number; y: number }>>(new Map());
+    const pinchStartDistRef = useRef<number>(0);
+    const pinchStartZoomRef = useRef<number>(1);
+    const didPinchZoomRef = useRef<boolean>(false);
+    const currentZoomRef = useRef<number>(1);
 
     // Keep latest render params in a ref for zero-recreation 60fps RAF loop
     const renderStateRef = useRef({
@@ -213,6 +255,84 @@ export const CameraCanvas = forwardRef<CameraCanvasHandle, CameraCanvasProps>(
       isRecordingRef.current = isRecording;
     }, [isRecording]);
 
+    useEffect(() => {
+      stabilizerEnabledRef.current = stabilizerEnabled;
+      if (!stabilizerEnabled) {
+        stabilizerRef.current.reset();
+      }
+    }, [stabilizerEnabled]);
+
+    useEffect(() => {
+      hwCapsRef.current = hwCaps;
+    }, [hwCaps]);
+
+    const minZoom =
+      hwCaps.supportsHardwareZoom && hwCaps.minZoom < 1
+        ? Math.max(0.5, Number(hwCaps.minZoom.toFixed(1)))
+        : 1;
+    const maxZoom = Math.max(5, Math.min(8, Math.round(hwCaps.maxZoom)));
+
+    const applyZoomTarget = useCallback(
+      (rawNextZoom: number, showIndicator = true) => {
+        const caps = hwCapsRef.current;
+        const minZ =
+          caps.supportsHardwareZoom && caps.minZoom < 1
+            ? Math.max(0.5, Number(caps.minZoom.toFixed(1)))
+            : 1;
+        const maxZ = Math.max(5, Math.min(8, Math.round(caps.maxZoom)));
+        const clamped = Math.max(minZ, Math.min(maxZ, Math.round(rawNextZoom * 10) / 10));
+
+        currentZoomRef.current = clamped;
+        setZoomLevel(clamped);
+
+        const { hwZoom, digitalZoom } = splitHybridZoom(clamped, caps);
+        targetDigitalZoomRef.current = digitalZoom;
+
+        if (caps.supportsHardwareZoom) {
+          const now = performance.now();
+          if (
+            Math.abs(hwZoom - lastHwZoomSentRef.current) >= Math.max(0.05, caps.zoomStep * 0.5) &&
+            now - lastHwZoomTimeRef.current >= 45
+          ) {
+            lastHwZoomSentRef.current = hwZoom;
+            lastHwZoomTimeRef.current = now;
+            const track = streamRef.current?.getVideoTracks()[0];
+            void applyHardwareZoom(track, hwZoom);
+          }
+        }
+
+        if (showIndicator) {
+          setShowZoomBadge(true);
+          if (zoomBadgeTimerRef.current) window.clearTimeout(zoomBadgeTimerRef.current);
+          zoomBadgeTimerRef.current = window.setTimeout(() => {
+            setShowZoomBadge(false);
+          }, 1400);
+        }
+      },
+      []
+    );
+
+    // Attach gyroscope listener for handheld micro-shake EIS (auto on Android; iOS enables on user tap)
+    useEffect(() => {
+      const onMotion = (e: DeviceMotionEvent) => {
+        if (!stabilizerEnabledRef.current || renderStateRef.current.uploadedSource) return;
+        stabilizerRef.current.handleDeviceMotion(
+          e,
+          renderStateRef.current.facingMode === 'user'
+        );
+      };
+      window.addEventListener('devicemotion', onMotion, { passive: true });
+      return () => {
+        window.removeEventListener('devicemotion', onMotion);
+      };
+    }, []);
+
+    const ensureGyroPermissionOnGesture = useCallback(() => {
+      if (gyroPermissionTriedRef.current) return;
+      gyroPermissionTriedRef.current = true;
+      void requestGyroStabilizerPermission();
+    }, []);
+
     // Sync WebGL backing store pixel size at full sharpness (even dimensions required by H.264/MP4 encoders)
     useEffect(() => {
       const canvas = canvasRef.current;
@@ -255,13 +375,33 @@ export const CameraCanvas = forwardRef<CameraCanvasHandle, CameraCanvasProps>(
       let isPausedForSystem = document.hidden;
       let isContextLost = false;
       let lastVideoTime = -1;
+      let lastVideoFrameSeq = -1;
       let lastUploadedStaticSource: ImageSource | null = null;
       let lastRenderSig = '';
       let lastGrainTick = 0;
 
+      // Hardware-locked video frame callback (eliminates 30fps-on-60Hz/120Hz camera judder!)
+      const videoEl = videoRef.current as
+        | (HTMLVideoElement & {
+            requestVideoFrameCallback?: (cb: () => void) => number;
+            cancelVideoFrameCallback?: (handle: number) => void;
+          })
+        | null;
+      let rvfcHandle = 0;
+      const scheduleRvfc = () => {
+        if (videoEl && typeof videoEl.requestVideoFrameCallback === 'function') {
+          rvfcHandle = videoEl.requestVideoFrameCallback(() => {
+            videoFrameSeqRef.current += 1;
+            scheduleRvfc();
+          });
+        }
+      };
+      scheduleRvfc();
+
       const forceRedrawNextTick = () => {
         lastRenderSig = '';
         lastVideoTime = -1;
+        lastVideoFrameSeq = -1;
       };
 
       const handleContextLost = (e: Event) => {
@@ -321,7 +461,6 @@ export const CameraCanvas = forwardRef<CameraCanvasHandle, CameraCanvasProps>(
         } else {
           const video = videoRef.current;
           if (video && video.readyState >= 2 && video.videoWidth > 0) {
-            // If iOS Safari paused the camera <video> after a Share/Download sheet, resume it immediately
             if (video.paused) {
               video.play().catch(() => {});
             }
@@ -332,8 +471,22 @@ export const CameraCanvas = forwardRef<CameraCanvasHandle, CameraCanvasProps>(
 
         if (!source) return;
 
+        // Smooth optical zoom interpolation (buttery native lens transition)
+        const targetZoom = isStaticSource ? 1 : targetDigitalZoomRef.current;
+        const zoomDiff = targetZoom - smoothDigitalZoomRef.current;
+        const isZoomGliding = Math.abs(zoomDiff) > 0.002;
+        if (isZoomGliding) {
+          smoothDigitalZoomRef.current += zoomDiff * 0.26;
+        } else {
+          smoothDigitalZoomRef.current = targetZoom;
+        }
+
+        const stab = isStaticSource
+          ? { scale: 1, offsetX: 0, offsetY: 0 }
+          : stabilizerRef.current.getCompensation(stabilizerEnabledRef.current);
+
         const effectiveIntensity = state.isComparingOriginal ? 0 : state.intensity;
-        const renderSig = `${state.activeLut.id}:${state.activeLut.revision ?? 0}:${effectiveIntensity.toFixed(3)}:${state.exposure.toFixed(2)}:${state.grain}:${mirror ? 1 : 0}:${state.aspectRatio}:${canvas.width}x${canvas.height}`;
+        const renderSig = `${state.activeLut.id}:${state.activeLut.revision ?? 0}:${effectiveIntensity.toFixed(3)}:${state.exposure.toFixed(2)}:${state.grain}:${mirror ? 1 : 0}:${state.aspectRatio}:${smoothDigitalZoomRef.current.toFixed(3)}:${stab.scale.toFixed(2)}:${stab.offsetX.toFixed(4)}:${stab.offsetY.toFixed(4)}:${canvas.width}x${canvas.height}`;
         const paramsChanged = renderSig !== lastRenderSig;
 
         if (isStaticSource) {
@@ -352,6 +505,10 @@ export const CameraCanvas = forwardRef<CameraCanvasHandle, CameraCanvasProps>(
               mirror,
               aspectRatio: state.aspectRatio,
               time: ((now - startTime) * 0.001) % 1000,
+              digitalZoom: 1,
+              stabScale: 1,
+              stabOffsetX: 0,
+              stabOffsetY: 0,
             },
             !sourceChanged
           );
@@ -360,9 +517,12 @@ export const CameraCanvas = forwardRef<CameraCanvasHandle, CameraCanvasProps>(
           if (grainAnimateDue) lastGrainTick = now;
         } else {
           const video = source as HTMLVideoElement;
-          const videoFrameChanged = video.currentTime !== lastVideoTime;
-          if (!videoFrameChanged && !paramsChanged) {
-            // Skip redundant GPU uploads on 90Hz/120Hz screens when camera is 30fps
+          const hasRvfc = Boolean(videoEl && typeof videoEl.requestVideoFrameCallback === 'function');
+          const videoFrameChanged = hasRvfc
+            ? videoFrameSeqRef.current !== lastVideoFrameSeq || video.currentTime !== lastVideoTime
+            : video.currentTime !== lastVideoTime;
+
+          if (!videoFrameChanged && !paramsChanged && !isZoomGliding) {
             return;
           }
           activeRenderer.uploadLut(state.activeLut);
@@ -375,10 +535,15 @@ export const CameraCanvas = forwardRef<CameraCanvasHandle, CameraCanvasProps>(
               mirror,
               aspectRatio: state.aspectRatio,
               time: ((now - startTime) * 0.001) % 1000,
+              digitalZoom: smoothDigitalZoomRef.current,
+              stabScale: stab.scale,
+              stabOffsetX: stab.offsetX,
+              stabOffsetY: stab.offsetY,
             },
             !videoFrameChanged
           );
           lastVideoTime = video.currentTime;
+          lastVideoFrameSeq = videoFrameSeqRef.current;
           lastUploadedStaticSource = null;
           lastRenderSig = renderSig;
         }
@@ -388,6 +553,9 @@ export const CameraCanvas = forwardRef<CameraCanvasHandle, CameraCanvasProps>(
 
       return () => {
         window.cancelAnimationFrame(rafId);
+        if (videoEl && typeof videoEl.cancelVideoFrameCallback === 'function' && rvfcHandle) {
+          videoEl.cancelVideoFrameCallback(rvfcHandle);
+        }
         canvas.removeEventListener('webglcontextlost', handleContextLost, false);
         canvas.removeEventListener('webglcontextrestored', handleContextRestored, false);
         document.removeEventListener('visibilitychange', handleVisibilityChange);
@@ -553,6 +721,20 @@ export const CameraCanvas = forwardRef<CameraCanvasHandle, CameraCanvasProps>(
 
         const videoTrack = stream.getVideoTracks()[0];
         if (videoTrack) {
+          // Inspect hardware zoom & native continuous AF/AE/AWB capabilities
+          const caps = extractCameraCapabilities(videoTrack);
+          hwCapsRef.current = caps;
+          setHwCaps(caps);
+          currentZoomRef.current = 1;
+          setZoomLevel(1);
+          targetDigitalZoomRef.current = 1;
+          smoothDigitalZoomRef.current = 1;
+          lastHwZoomSentRef.current = 1;
+          stabilizerRef.current.reset();
+
+          // Enable native continuous focus, exposure, and white balance just like phone's built-in camera
+          void applyNativeISPStabilization(videoTrack, caps);
+
           videoTrack.onunmute = () => {
             if (currentReqId !== requestIdRef.current) return;
             video.play().catch(() => {});
@@ -565,7 +747,6 @@ export const CameraCanvas = forwardRef<CameraCanvasHandle, CameraCanvasProps>(
             ) {
               return;
             }
-            // iOS Safari may end a camera track after system sheets — recover automatically
             window.setTimeout(() => {
               if (currentReqId === requestIdRef.current && !renderStateRef.current.uploadedSource) {
                 requestCameraStream(renderStateRef.current.facingMode, false);
@@ -789,6 +970,7 @@ export const CameraCanvas = forwardRef<CameraCanvasHandle, CameraCanvasProps>(
                     grain: state.grain,
                     mirror,
                     aspectRatio: state.aspectRatio,
+                    digitalZoom: targetDigitalZoomRef.current,
                   });
                 } finally {
                   bitmap.close();
@@ -809,6 +991,7 @@ export const CameraCanvas = forwardRef<CameraCanvasHandle, CameraCanvasProps>(
             grain: state.grain,
             mirror,
             aspectRatio: state.aspectRatio,
+            digitalZoom: targetDigitalZoomRef.current,
           });
         },
         startRecording: async (includeAudio: boolean, onAudioFallback?: () => void) => {
@@ -838,6 +1021,7 @@ export const CameraCanvas = forwardRef<CameraCanvasHandle, CameraCanvasProps>(
                 grain: state.grain,
                 mirror: !state.uploadedSource && state.facingMode === 'user',
                 aspectRatio: state.aspectRatio,
+                digitalZoom: state.uploadedSource ? 1 : targetDigitalZoomRef.current,
               },
               480
             )
@@ -877,6 +1061,7 @@ export const CameraCanvas = forwardRef<CameraCanvasHandle, CameraCanvasProps>(
         if (holdTimerRef.current) window.clearTimeout(holdTimerRef.current);
         if (focusHideTimerRef.current) window.clearTimeout(focusHideTimerRef.current);
         if (evHideTimerRef.current) window.clearTimeout(evHideTimerRef.current);
+        if (zoomBadgeTimerRef.current) window.clearTimeout(zoomBadgeTimerRef.current);
         if (recorderSessionRef.current) {
           recorderSessionRef.current.cancel();
           recorderSessionRef.current = null;
@@ -892,31 +1077,83 @@ export const CameraCanvas = forwardRef<CameraCanvasHandle, CameraCanvasProps>(
     }, []);
 
     const handleFramePointerDown = (e: React.PointerEvent<HTMLDivElement>) => {
-      // Ignore interactions originating from the EV slider panel
-      if ((e.target as HTMLElement).closest('[data-ev-control="true"]')) {
+      if (
+        (e.target as HTMLElement).closest('[data-ev-control="true"]') ||
+        (e.target as HTMLElement).closest('[data-viewfinder-control="true"]')
+      ) {
         return;
       }
       if (cameraError && !uploadedSource) return;
 
-      didHoldCompareRef.current = false;
-      if (holdTimerRef.current) window.clearTimeout(holdTimerRef.current);
+      ensureGyroPermissionOnGesture();
 
-      if (!isRecordingRef.current) {
-        holdTimerRef.current = window.setTimeout(() => {
-          didHoldCompareRef.current = true;
-          setIsComparingOriginal(true);
-        }, 220);
+      // Track pointers for smooth 2-finger pinch-to-zoom
+      activePointersRef.current.set(e.pointerId, { x: e.clientX, y: e.clientY });
+
+      if (activePointersRef.current.size === 2 && !uploadedSource) {
+        if (holdTimerRef.current) {
+          window.clearTimeout(holdTimerRef.current);
+          holdTimerRef.current = null;
+        }
+        if (didHoldCompareRef.current) {
+          setIsComparingOriginal(false);
+          didHoldCompareRef.current = false;
+        }
+        didPinchZoomRef.current = true;
+        const pts = Array.from(activePointersRef.current.values());
+        pinchStartDistRef.current = Math.hypot(pts[1].x - pts[0].x, pts[1].y - pts[0].y);
+        pinchStartZoomRef.current = currentZoomRef.current;
+        return;
+      }
+
+      if (activePointersRef.current.size === 1) {
+        didPinchZoomRef.current = false;
+        didHoldCompareRef.current = false;
+        if (holdTimerRef.current) window.clearTimeout(holdTimerRef.current);
+
+        if (!isRecordingRef.current) {
+          holdTimerRef.current = window.setTimeout(() => {
+            if (activePointersRef.current.size === 1 && !didPinchZoomRef.current) {
+              didHoldCompareRef.current = true;
+              setIsComparingOriginal(true);
+            }
+          }, 220);
+        }
+      }
+    };
+
+    const handleFramePointerMove = (e: React.PointerEvent<HTMLDivElement>) => {
+      if (!activePointersRef.current.has(e.pointerId)) return;
+      activePointersRef.current.set(e.pointerId, { x: e.clientX, y: e.clientY });
+
+      if (activePointersRef.current.size === 2 && !uploadedSource && pinchStartDistRef.current > 10) {
+        const pts = Array.from(activePointersRef.current.values());
+        const dist = Math.hypot(pts[1].x - pts[0].x, pts[1].y - pts[0].y);
+        const ratio = dist / pinchStartDistRef.current;
+        applyZoomTarget(pinchStartZoomRef.current * ratio, true);
       }
     };
 
     const handleFramePointerUp = (e: React.PointerEvent<HTMLDivElement>) => {
-      if ((e.target as HTMLElement).closest('[data-ev-control="true"]')) {
+      activePointersRef.current.delete(e.pointerId);
+
+      if (
+        (e.target as HTMLElement).closest('[data-ev-control="true"]') ||
+        (e.target as HTMLElement).closest('[data-viewfinder-control="true"]')
+      ) {
         return;
       }
 
       if (holdTimerRef.current) {
         window.clearTimeout(holdTimerRef.current);
         holdTimerRef.current = null;
+      }
+
+      if (didPinchZoomRef.current) {
+        if (activePointersRef.current.size === 0) {
+          didPinchZoomRef.current = false;
+        }
+        return;
       }
 
       if (didHoldCompareRef.current) {
@@ -954,7 +1191,11 @@ export const CameraCanvas = forwardRef<CameraCanvasHandle, CameraCanvasProps>(
       }, 1300);
     };
 
-    const handleFramePointerCancel = () => {
+    const handleFramePointerCancel = (e: React.PointerEvent<HTMLDivElement>) => {
+      activePointersRef.current.delete(e.pointerId);
+      if (activePointersRef.current.size === 0) {
+        didPinchZoomRef.current = false;
+      }
       if (holdTimerRef.current) {
         window.clearTimeout(holdTimerRef.current);
         holdTimerRef.current = null;
@@ -967,6 +1208,26 @@ export const CameraCanvas = forwardRef<CameraCanvasHandle, CameraCanvasProps>(
 
     const evFormatted = `${exposure >= 0 ? '+' : ''}${exposure.toFixed(1)} EV`;
     const isMediaReady = Boolean(uploadedSource) || cameraStage === 'live';
+
+    const handleFrameWheel = (e: React.WheelEvent<HTMLDivElement>) => {
+      if (uploadedSource || !isMediaReady) return;
+      if (Math.abs(e.deltaY) < 4) return;
+      const step = e.deltaY < 0 ? 0.2 : -0.2;
+      applyZoomTarget(currentZoomRef.current + step, true);
+    };
+
+    const handleToggleStabilizer = async () => {
+      const next = !stabilizerEnabled;
+      if (next) {
+        gyroPermissionTriedRef.current = true;
+        await requestGyroStabilizerPermission();
+      }
+      setStabilizerEnabled(next);
+    };
+
+    const zoomPresets = minZoom < 1 ? [0.5, 1, 2, 3, 5] : [1, 2, 3, 5];
+    const filteredZoomPresets = zoomPresets.filter((z) => z >= minZoom - 0.01 && z <= maxZoom + 0.01);
+    const isExactPreset = filteredZoomPresets.some((z) => Math.abs(z - zoomLevel) < 0.06);
 
     return (
       <div
@@ -988,9 +1249,11 @@ export const CameraCanvas = forwardRef<CameraCanvasHandle, CameraCanvasProps>(
         <div
           style={{ width: frameSize.width, height: frameSize.height }}
           onPointerDown={handleFramePointerDown}
+          onPointerMove={handleFramePointerMove}
           onPointerUp={handleFramePointerUp}
           onPointerLeave={handleFramePointerCancel}
           onPointerCancel={handleFramePointerCancel}
+          onWheel={handleFrameWheel}
           className="relative bg-[#09090B] overflow-hidden ring-1 ring-white/10"
         >
           <canvas
@@ -1010,9 +1273,9 @@ export const CameraCanvas = forwardRef<CameraCanvasHandle, CameraCanvasProps>(
             </div>
           )}
 
-          {/* Active LUT subtle optical corner readout (bottom-left of viewfinder) */}
+          {/* Top-Left: Active LUT Optical Corner Readout */}
           {isMediaReady && !isComparingOriginal && (
-            <div className="pointer-events-none absolute left-3 bottom-2.5 flex items-center gap-2 font-mono text-[10px] tracking-wider text-white/85 drop-shadow-[0_1px_2px_rgba(0,0,0,0.85)]">
+            <div className="pointer-events-none absolute left-2.5 top-2.5 flex items-center gap-1.5 font-mono text-[10px] tracking-wider text-white/90 drop-shadow-[0_1px_2px_rgba(0,0,0,0.9)]">
               <span>{activeLut.code}</span>
               <span className="opacity-50">·</span>
               <span className="tabular-nums">{Math.round(intensity * 100)}%</span>
@@ -1025,9 +1288,40 @@ export const CameraCanvas = forwardRef<CameraCanvasHandle, CameraCanvasProps>(
             </div>
           )}
 
+          {/* Top-Right: Native Optical/Gyro Stabilizer (EIS) Toggle */}
+          {isMediaReady && !uploadedSource && (
+            <button
+              type="button"
+              data-viewfinder-control="true"
+              onClick={() => {
+                void handleToggleStabilizer();
+              }}
+              title={
+                stabilizerEnabled
+                  ? 'Stabilizer aktif (ketuk untuk matikan)'
+                  : 'Stabilizer mati (ketuk untuk aktifkan)'
+              }
+              aria-label={stabilizerEnabled ? 'Matikan Stabilizer' : 'Aktifkan Stabilizer'}
+              aria-pressed={stabilizerEnabled}
+              className={`absolute right-2.5 top-2.5 h-7 px-2 border backdrop-blur-xs font-mono text-[10px] font-medium tracking-[0.08em] transition flex items-center gap-1.5 active:scale-[0.96] ${
+                stabilizerEnabled
+                  ? 'bg-[#09090B]/70 border-white/25 text-white'
+                  : 'bg-[#09090B]/45 border-white/10 text-white/55'
+              }`}
+            >
+              <span
+                className={`w-1.5 h-1.5 rounded-full ${
+                  stabilizerEnabled ? 'bg-[#DC2626]' : 'bg-white/35'
+                }`}
+                aria-hidden="true"
+              />
+              <span>STAB</span>
+            </button>
+          )}
+
           {/* Live REC Timecode Optical HUD */}
           {isRecording && (
-            <div className="pointer-events-none absolute top-3 left-1/2 -translate-x-1/2 px-2.5 py-1 bg-[#09090B]/85 border border-[#DC2626]/70 flex items-center gap-2 font-mono text-[11px] font-semibold tracking-[0.12em] text-white tabular-nums">
+            <div className="pointer-events-none absolute top-2.5 left-1/2 -translate-x-1/2 px-2.5 py-1 bg-[#09090B]/85 border border-[#DC2626]/70 flex items-center gap-2 font-mono text-[11px] font-semibold tracking-[0.12em] text-white tabular-nums">
               <span
                 className="w-2 h-2 rounded-full bg-[#DC2626] animate-pulse"
                 aria-hidden="true"
@@ -1039,8 +1333,53 @@ export const CameraCanvas = forwardRef<CameraCanvasHandle, CameraCanvasProps>(
 
           {/* Hold-to-Compare ORIGINAL Indicator */}
           {isComparingOriginal && !isRecording && (
-            <div className="pointer-events-none absolute top-3 left-1/2 -translate-x-1/2 px-2.5 py-1 bg-[#09090B]/80 border border-white/25 font-mono text-[10px] tracking-[0.14em] text-white uppercase">
+            <div className="pointer-events-none absolute top-2.5 left-1/2 -translate-x-1/2 px-2.5 py-1 bg-[#09090B]/80 border border-white/25 font-mono text-[10px] tracking-[0.14em] text-white uppercase">
               ORIGINAL
+            </div>
+          )}
+
+          {/* Transient Live Pinch Zoom Readout */}
+          {showZoomBadge && !uploadedSource && isMediaReady && (
+            <div className="pointer-events-none absolute bottom-12 left-1/2 -translate-x-1/2 px-2 py-0.5 bg-[#09090B]/80 border border-white/20 font-mono text-[11px] font-semibold tabular-nums text-white">
+              {zoomLevel.toFixed(1)}×
+            </div>
+          )}
+
+          {/* Bottom-Center: Native Optical Focal Zoom Selector (1× / 2× / 3× / 5× + Pinch) */}
+          {isMediaReady && !uploadedSource && (
+            <div
+              data-viewfinder-control="true"
+              role="group"
+              aria-label="Kontrol Zoom Kamera"
+              className="absolute bottom-2.5 left-1/2 -translate-x-1/2 flex items-center bg-[#09090B]/70 border border-white/15 backdrop-blur-xs p-0.5 gap-0.5"
+            >
+              {filteredZoomPresets.map((preset) => {
+                const isSelected = Math.abs(zoomLevel - preset) < 0.06;
+                const label = preset < 1 ? `${preset}×` : `${preset}×`;
+                return (
+                  <button
+                    key={preset}
+                    type="button"
+                    onClick={() => {
+                      ensureGyroPermissionOnGesture();
+                      applyZoomTarget(preset, false);
+                    }}
+                    aria-pressed={isSelected}
+                    className={`min-w-[34px] h-7 px-1.5 font-mono text-[10px] tabular-nums transition flex items-center justify-center active:scale-[0.95] ${
+                      isSelected
+                        ? 'bg-white text-[#0F172A] font-semibold'
+                        : 'text-white/80 hover:text-white'
+                    }`}
+                  >
+                    {label}
+                  </button>
+                );
+              })}
+              {!isExactPreset && (
+                <span className="min-w-[38px] h-7 px-1.5 bg-[#DC2626] text-white font-mono text-[10px] font-semibold tabular-nums flex items-center justify-center">
+                  {zoomLevel.toFixed(1)}×
+                </span>
+              )}
             </div>
           )}
 
